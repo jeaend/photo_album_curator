@@ -180,6 +180,15 @@ def get_project(project_id: str) -> dict[str, Any] | None:
         return row_to_dict(row)
 
 
+def delete_project(project_id: str) -> bool:
+    """Remove a project and its project_photos rows from the local DB only.
+    Leaves shared photos analysis cache, thumbnails, exported folders, and Apple Photos albums untouched.
+    """
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        return cur.rowcount > 0
+
+
 def upsert_photo(photo: dict[str, Any]) -> None:
     with db_session() as conn:
         conn.execute(
@@ -336,7 +345,7 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
         if status:
             rows = conn.execute(
                 """
-                SELECT pp.*, p.filename, p.taken_at, p.place_name, p.width, p.height, p.orientation,
+                SELECT pp.*, p.filename, p.taken_at, p.lat, p.lon, p.place_name, p.width, p.height, p.orientation,
                        p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
                 FROM project_photos pp
                 JOIN photos p ON p.uuid = pp.photo_uuid
@@ -348,7 +357,7 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
         else:
             rows = conn.execute(
                 """
-                SELECT pp.*, p.filename, p.taken_at, p.place_name, p.width, p.height, p.orientation,
+                SELECT pp.*, p.filename, p.taken_at, p.lat, p.lon, p.place_name, p.width, p.height, p.orientation,
                        p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
                 FROM project_photos pp
                 JOIN photos p ON p.uuid = pp.photo_uuid
@@ -363,6 +372,51 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
 def get_project_photo_uuids(project_id: str, status: str | None = None) -> list[str]:
     rows = list_project_photos(project_id, status=status)
     return [r["photo_uuid"] for r in rows]
+
+
+def get_trip_lookup() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Return (photo_uuid -> trip project, list of trip projects sorted narrowest date range first)."""
+    with db_session() as conn:
+        trip_rows = conn.execute(
+            "SELECT * FROM projects WHERE type = 'trip' ORDER BY start_date ASC, name ASC"
+        ).fetchall()
+        trips = [row_to_dict(r) for r in trip_rows]
+        trips_by_id = {t["id"]: t for t in trips if t}
+
+        def _range_len(t: dict[str, Any]) -> int:
+            s = (t.get("start_date") or "")[:10]
+            e = (t.get("end_date") or "")[:10]
+            try:
+                return (datetime.fromisoformat(e) - datetime.fromisoformat(s)).days
+            except Exception:
+                return 999999
+
+        sorted_trips = sorted([t for t in trips if t], key=_range_len)
+
+        # Prefer kept membership over maybe/unreviewed/reject if a photo appears in multiple trips
+        status_rank = {"keep": 0, "maybe": 1, "unreviewed": 2, "reject": 3}
+        pp_rows = conn.execute(
+            """
+            SELECT pp.photo_uuid, pp.project_id, pp.status
+            FROM project_photos pp
+            JOIN projects pr ON pr.id = pp.project_id
+            WHERE pr.type = 'trip'
+            """
+        ).fetchall()
+
+        best_rank: dict[str, int] = {}
+        photo_to_trip: dict[str, dict[str, Any]] = {}
+        for r in pp_rows:
+            uid = r["photo_uuid"]
+            trip = trips_by_id.get(r["project_id"])
+            if not trip:
+                continue
+            rank = status_rank.get(r["status"], 4)
+            if uid not in best_rank or rank < best_rank[uid]:
+                best_rank[uid] = rank
+                photo_to_trip[uid] = trip
+
+        return photo_to_trip, sorted_trips
 
 
 def update_project_targets(project_id: str, target_min: int | None, target_max: int | None) -> None:

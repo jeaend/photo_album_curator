@@ -18,11 +18,13 @@ from .analyzer import ClipEmbedder, analyze_photo_file, assign_clusters, cosine_
 from .db import (
     THUMB_DIR,
     assign_project_photo,
+    delete_project,
     ensure_app_dirs,
     get_conn,
     get_photo,
     get_project,
     get_project_photo_uuids,
+    get_trip_lookup,
     init_db,
     list_project_photos,
     list_projects,
@@ -40,6 +42,7 @@ from .db import (
 from .photos_reader import ScopeConfig, ensure_thumb_path, export_thumbnail, query_photos
 from .photos_sync import export_photos_to_folder, sync_album
 from .recommender import recommend_print_target, trip_days, yearly_balance_summary
+from .trip_discovery import discover_trips_for_year
 
 app = FastAPI(title="Photo Curator", version="0.1.0")
 app.add_middleware(
@@ -154,28 +157,20 @@ def _project_export_dir(project: dict[str, Any]) -> Path:
 
 
 def _trip_date_ranges_for_year(year: str, *, exclude_project_id: str | None = None) -> list[tuple[str, str]]:
-    """Return trip project date ranges overlapping the given year (used to exclude from yearly scan)."""
+    """Return trip date ranges overlapping the given year from DB projects, export folders, and Photos albums."""
+    discovered = discover_trips_for_year(
+        year,
+        default_exports_dir=EXPORTS_DIR,
+        exclude_project_id=exclude_project_id,
+        include_photos_albums=True,
+    )
+    seen: set[tuple[str, str]] = set()
     ranges: list[tuple[str, str]] = []
-    for p in list_projects():
-        if p.get("type") != "trip":
-            continue
-        if exclude_project_id and p.get("id") == exclude_project_id:
-            continue
-        start = (p.get("start_date") or "")[:10]
-        end = (p.get("end_date") or "")[:10]
-        if not start or not end:
-            continue
-        if start[:4] != year and end[:4] != year:
-            # keep simple overlap case where trip crosses year boundary
-            if not (start[:4] <= year <= end[:4]):
-                continue
-        # clamp to requested year
-        y_start = f"{year}-01-01"
-        y_end = f"{year}-12-31"
-        s = max(start, y_start)
-        e = min(end, y_end)
-        if s <= e:
-            ranges.append((s, e))
+    for t in discovered:
+        rng = (t["clamped_start"], t["clamped_end"])
+        if rng not in seen:
+            seen.add(rng)
+            ranges.append(rng)
     return ranges
 
 
@@ -304,6 +299,25 @@ def api_list_projects() -> list[dict[str, Any]]:
     return list_projects()
 
 
+@app.get("/api/years/{year}/trips")
+def api_discover_year_trips(
+    year: str,
+    include_photos_albums: bool = Query(True),
+) -> dict[str, Any]:
+    if len(year) != 4 or not year.isdigit():
+        raise HTTPException(status_code=400, detail="year must be a 4-digit year (e.g. 2026)")
+    trips = discover_trips_for_year(
+        year,
+        default_exports_dir=EXPORTS_DIR,
+        include_photos_albums=include_photos_albums,
+    )
+    return {
+        "year": year,
+        "count": len(trips),
+        "trips": trips,
+    }
+
+
 @app.post("/api/projects")
 def api_upsert_project(payload: dict[str, Any]) -> dict[str, Any]:
     if not payload.get("type") or not payload.get("name"):
@@ -355,6 +369,30 @@ def api_get_project(project_id: str) -> dict[str, Any]:
     # attach counts
     projects = [p for p in list_projects() if p["id"] == project_id]
     return projects[0] if projects else project
+
+
+@app.patch("/api/projects/{project_id}")
+def api_rename_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    new_name = str(payload.get("name") or "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="name is required")
+    updated_data = dict(project)
+    updated_data["name"] = new_name
+    updated_data["name"] = _project_album_name(updated_data)
+    saved = upsert_project(updated_data)
+    return {"ok": True, "project": saved}
+
+
+@app.delete("/api/projects/{project_id}")
+def api_delete_project(project_id: str) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    deleted = delete_project(project_id)
+    return {"ok": deleted, "deleted_id": project_id, "name": project.get("name")}
 
 
 @app.get("/api/projects/{project_id}/photos")
@@ -472,11 +510,62 @@ def api_export(project_id: str, payload: dict[str, Any] | None = None) -> dict[s
         raise HTTPException(status_code=404, detail="Project not found")
     payload = payload or {}
     status_filter = payload.get("status", "keep")
-    uuids = get_project_photo_uuids(project_id, status=status_filter)
+    rows = list_project_photos(project_id, status=status_filter)
+    uuids = [r["photo_uuid"] for r in rows]
+    photo_records = {r["photo_uuid"]: r for r in rows}
     dest_dir = payload.get("dest_dir")
     if not dest_dir:
         dest_dir = str(_project_export_dir(project))
-    result = export_photos_to_folder(uuids, dest_dir)
+    trip_by_photo_uuid = None
+    trip_projects = None
+    if project.get("type") == "yearly":
+        trip_by_photo_uuid, trip_projects = get_trip_lookup()
+        # Also include trips discovered from export folders (<base>/<year>/...) and Apple Photos albums
+        # so deleted trip projects still get their trip name on yearly exports.
+        year = _project_year(project)
+        discovered = discover_trips_for_year(
+            year,
+            default_exports_dir=EXPORTS_DIR,
+            include_photos_albums=True,
+            include_album_photo_uuids=True,
+        )
+        known_ids = {t.get("id") for t in trip_projects}
+        known_keys = {
+            ((t.get("start_date") or "")[:10], (t.get("end_date") or "")[:10], (t.get("name") or "").lower())
+            for t in trip_projects
+        }
+        extra_trips: list[dict[str, Any]] = []
+        for dt_entry in discovered:
+            synth_trip = {
+                "id": dt_entry.get("project_id") or f"discovered:{dt_entry['name']}",
+                "type": "trip",
+                "name": dt_entry["name"],
+                "start_date": dt_entry["start_date"],
+                "end_date": dt_entry["end_date"],
+            }
+            for album_uid in dt_entry.get("album_photo_uuids") or []:
+                trip_by_photo_uuid.setdefault(album_uid, synth_trip)
+            key = (dt_entry["start_date"], dt_entry["end_date"], dt_entry["name"].lower())
+            if synth_trip["id"] not in known_ids and key not in known_keys:
+                extra_trips.append(synth_trip)
+                known_keys.add(key)
+        if extra_trips:
+            trip_projects = list(trip_projects) + extra_trips
+            trip_projects.sort(
+                key=lambda t: (
+                    (datetime.fromisoformat(t["end_date"][:10]) - datetime.fromisoformat(t["start_date"][:10])).days
+                    if t.get("start_date") and t.get("end_date")
+                    else 999999
+                )
+            )
+    result = export_photos_to_folder(
+        uuids,
+        dest_dir,
+        project=project,
+        photo_records=photo_records,
+        trip_by_photo_uuid=trip_by_photo_uuid,
+        trip_projects=trip_projects,
+    )
     result["project_id"] = project_id
     result["status_filter"] = status_filter
     result["album_name"] = _project_album_name(project)
@@ -526,7 +615,7 @@ def api_scan_stream(
             candidates = query_photos(scope)
             total = len(candidates)
             if project.get("type") == "yearly" and scope.exclude_date_ranges:
-                yield _sse({"type": "status", "message": f"Found {total} photos in scope (excluding {len(scope.exclude_date_ranges)} trip date range(s))", "total": total})
+                yield _sse({"type": "status", "message": f"Found {total} photos in scope (excluding {len(scope.exclude_date_ranges)} trip date range(s) from projects, exports & Photos)", "total": total})
             else:
                 yield _sse({"type": "status", "message": f"Found {total} photos in scope", "total": total})
 

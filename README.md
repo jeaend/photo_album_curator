@@ -5,7 +5,7 @@ A local, privacy-first macOS web app that reads from Apple Photos, scores and gr
 ## What it does
 
 - **Trip projects**: filter by date range + optional location radius, score photos, collapse near-duplicates, and triage to a target print count.
-- **Yearly book projects**: pick a year from a dropdown and scan only the days not already covered by trip projects (in-between moments), balancing picks across months and sources.
+- **Yearly book projects**: pick a year from a dropdown and scan only the days not already covered by trips (detected automatically from trip projects, exported `<year>/<Trip_Name>_<start>_<end>/` folders, and matching Apple Photos albums), balancing picks across months and sources.
 - **Tinder-style triage**: one unreviewed stack winner at a time with quality badges and decision buttons; SSE-scanned photos appear in the grid below without stealing focus.
 - **One-hand triage**: `→` keep, `←` reject, `↑` maybe, `↓` undo/step back.
 - **Apple Photos sync**: creates/updates a year folder and a real Photos album inside it via AppleScript.
@@ -79,7 +79,7 @@ Open: http://127.0.0.1:8000
 4. Triage from the **Current photo** card at the top (one unreviewed stack winner at a time, with Keep / Maybe / Reject / Undo buttons or arrow keys). The full grid sits below when you scroll down; stack losers stay hidden everywhere. Click a stack badge to compare and swap the winner — choosing a winner, or deciding Keep/Maybe/Reject on the shown winner, automatically rejects all other photos in that stack.
 5. Click **Sync to Photos** to create/update the year folder and album with kept photos.
 6. Optionally click **Choose export spot…** to pick a base folder in Finder (saved locally for future exports). Click **Use default** to go back to `photo-curator/exports/`.
-7. Click **Export folder** to copy kept originals to `<base>/<year>/<album_name>/`.
+7. Click **Export folder** to export kept photos as print-ready sRGB JPEGs (with Apple Photos edits applied and EXIF/IPTC/XMP metadata embedded) to `<base>/<year>/<album_name>/`.
 
 ## Naming
 
@@ -94,14 +94,19 @@ In Apple Photos, albums live inside a folder named for the year (`YYYY`), e.g. `
 
 Export folders follow the same pattern: `exports/2026/Trip_Name_2026-11-25_2026-12-13/` or `exports/2026/Full_Year_2026/`.
 
-Files are copied as `<uuid>_<original_filename>` to avoid filename collisions.
+Exported files are print-ready sRGB JPEGs (300 DPI, Apple Photos edits applied, EXIF/IPTC/XMP date, location, and caption embedded) with concise, chronological filenames suited for default photo-lab filename backprints:
+- **Trip** (and yearly photos belonging to a trip): `<YYYY-MM-DD>_<Trip_Name>_001.jpg` (e.g. `2026-12-25_PEC_Christmas_001.jpg`)
+- **Yearly in-between**: `<YYYY-MM-DD>_<Location>_001.jpg` (e.g. `2026-04-12_San_Francisco_001.jpg`, or `2026-04-12_001.jpg` if no location)
 
 ## API (MVP)
 
 - `GET /api/health` - health check
 - `GET /api/projects` - list projects with progress
+- `GET /api/years/{year}/trips` - discover trips overlapping a year across DB projects, export folders, and Apple Photos albums
 - `POST /api/projects` - create/update project
 - `GET /api/projects/{id}` - get project
+- `PATCH /api/projects/{id}` - rename project (re-applies canonical date suffix)
+- `DELETE /api/projects/{id}` - delete project from local curator DB (leaves exported folders & Photos albums untouched)
 - `GET /api/projects/{id}/photos` - list project photos
 - `GET /api/projects/{id}/balance` - yearly balance summary
 - `GET /api/scan-stream?project_id=...&resume=true` - SSE scan stream

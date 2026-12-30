@@ -53,7 +53,11 @@
           <span id="projectTypeBadge" class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">none</span>
         </div>
         <label class="block text-sm text-gray-600 mb-1">Select project</label>
-        <select id="projectSelect" class="w-full border rounded-lg px-3 py-2 bg-white mb-3 text-sm"></select>
+        <div class="flex gap-2 mb-3">
+          <select id="projectSelect" class="flex-1 min-w-0 border rounded-lg px-3 py-2 bg-white text-sm"></select>
+          <button id="renameProjectBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm shrink-0 disabled:opacity-50" title="Rename selected trip project">Rename</button>
+          <button id="deleteProjectBtn" class="px-3 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-sm shrink-0 disabled:opacity-50" title="Remove project from curator (keeps exported folders and Apple Photos albums)">Delete</button>
+        </div>
 
         <div id="projectMeta" class="text-sm text-gray-700 space-y-1 mb-4">
           <div class="text-gray-500">No project selected.</div>
@@ -107,6 +111,13 @@
             <div class="flex justify-between text-[11px] text-gray-500 mt-1">
               <span><span class="inline-block w-2 h-2 rounded-full bg-blue-600 mr-1"></span>Trip highlights</span>
               <span><span class="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1"></span>In-betweens</span>
+            </div>
+            <div class="border-t pt-3 mt-3">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-xs font-medium text-gray-700">Excluded trips (projects, exports, Photos)</span>
+                <button id="recheckYearlyTripsBtn" type="button" class="text-xs text-blue-600 hover:underline">Re-check</button>
+              </div>
+              <div id="yearlyDetectedTripsList" class="text-xs text-gray-600 space-y-1">Select a yearly project to check.</div>
             </div>
           </div>
         </div>
@@ -205,7 +216,7 @@
           </select>
         </label>
         <label class="text-sm">Name
-          <input id="pName" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="San Francisco (Nov-Dec 2026)" />
+          <input id="pName" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="San Francisco" />
         </label>
         <label class="text-sm hidden" id="pYearWrap">Year
           <select id="pYear" class="mt-1 w-full border rounded-lg px-3 py-2"></select>
@@ -233,7 +244,14 @@
           </select>
         </label>
       </div>
-      <p class="text-xs text-gray-500 mt-3">Trip tip: set a date range and optional location radius. Missing-GPS photos inside the date range can still be included during scan. Yearly books scan the selected year but exclude dates already covered by trip projects (so trip favorites can be curated separately later).</p>
+      <div id="modalDetectedTripsWrap" class="hidden mt-3 border rounded-xl p-3 bg-gray-50">
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <span class="text-xs font-medium text-gray-700">Trips detected for <span id="modalDetectedYear"></span> (dates excluded from yearly scan)</span>
+          <button id="modalRecheckTripsBtn" type="button" class="text-xs text-blue-600 hover:underline">Re-check</button>
+        </div>
+        <div id="modalDetectedTripsList" class="text-xs text-gray-600 space-y-1">Checking projects, export folders, and Photos albums…</div>
+      </div>
+      <p class="text-xs text-gray-500 mt-3">Trip tip: set a date range and optional location radius. Missing-GPS photos inside the date range can still be included during scan. Yearly books scan the selected year but exclude dates already covered by trip projects, exported <span class="font-mono">&lt;year&gt;/&lt;Trip&gt;_YYYY-MM-DD_YYYY-MM-DD</span> folders, or matching Apple Photos albums.</p>
       <div class="mt-4 flex justify-end gap-2">
         <button id="cancelProjectModal" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Cancel</button>
         <button id="saveProjectBtn" class="px-3 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-sm">Create project</button>
@@ -338,6 +356,13 @@
       const badge = $('projectTypeBadge');
       badge.textContent = p ? p.type : 'none';
       badge.className = 'text-xs px-2 py-1 rounded-full ' + (p?.type === 'yearly' ? 'bg-amber-100 text-amber-800' : p?.type === 'trip' ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-700');
+      const renameBtn = $('renameProjectBtn');
+      if (renameBtn) {
+        renameBtn.disabled = !p || p.type !== 'trip';
+        renameBtn.title = p?.type === 'yearly' ? 'Yearly projects use Full_Year_YYYY' : 'Rename selected trip project';
+      }
+      const deleteBtn = $('deleteProjectBtn');
+      if (deleteBtn) deleteBtn.disabled = !p;
       if (!p) {
         meta.innerHTML = '<div class="text-gray-500">No project selected.</div>';
         $('tripControls').classList.add('hidden');
@@ -352,18 +377,81 @@
         <div><span class="text-gray-500">Dates:</span> ${esc(range)}</div>
         <div><span class="text-gray-500">Location:</span> ${esc(loc)}</div>
         <div><span class="text-gray-500">Export:</span> <span class="font-mono text-xs">${esc(exportPathPreview(p))}</span></div>
+        <div><span class="text-gray-500">Filename:</span> <span class="font-mono text-xs">${esc(exportFilenamePreview(p))}</span></div>
       `;
       $('tripControls').classList.toggle('hidden', p.type !== 'trip');
       $('yearlyControls').classList.toggle('hidden', p.type !== 'yearly');
       $('yearlyBreakdown').classList.toggle('hidden', p.type !== 'yearly');
+      if (p.type === 'yearly') {
+        const y = (p.start_date || p.end_date || p.id || '').match(/\d{4}/)?.[0] || String(new Date().getFullYear());
+        loadDetectedTrips(y, 'yearlyDetectedTripsList').catch(() => {});
+      }
       updatePresetButtons();
       renderProgress();
+    }
+
+    function formatTripSources(sources) {
+      const labels = {
+        project: 'project',
+        export_folder: 'export folder',
+        photos_album: 'Photos album',
+      };
+      return (sources || []).map(s => labels[s] || s).join(', ');
+    }
+
+    function renderDetectedTripsHtml(year, trips, { checkingPhotos = false } = {}) {
+      const items = trips.length
+        ? trips.map(t => {
+            const details = [];
+            if (t.sources?.length) details.push(formatTripSources(t.sources));
+            if (t.file_count) details.push(`${t.file_count} exported`);
+            if (t.album_photo_count) details.push(`${t.album_photo_count} in Photos`);
+            return `<div class="flex flex-wrap items-baseline justify-between gap-2 bg-white border rounded-lg px-2.5 py-1.5">
+              <div><span class="font-medium text-gray-800">${esc(t.trip_display || t.name)}</span> <span class="text-gray-500">(${esc(t.start_date)} to ${esc(t.end_date)})</span></div>
+              <div class="text-[11px] text-gray-500">${esc(details.join(' · '))}</div>
+            </div>`;
+          }).join('')
+        : (checkingPhotos ? '' : `<div class="text-gray-500">No existing trips found for ${esc(year)} (no trip projects, export folders, or matching Photos albums).</div>`);
+      const note = checkingPhotos ? '<div class="text-[11px] text-gray-400">Also checking Apple Photos albums…</div>' : '';
+      return items + note;
+    }
+
+    const detectedTripsReqSeq = new Map();
+    async function loadDetectedTrips(year, targetElId) {
+      const el = $(targetElId);
+      if (!el || !year) return;
+      const seq = (detectedTripsReqSeq.get(targetElId) || 0) + 1;
+      detectedTripsReqSeq.set(targetElId, seq);
+      el.innerHTML = '<div class="text-gray-500">Checking projects and export folders…</div>';
+      try {
+        const fast = await api(`/api/years/${encodeURIComponent(year)}/trips?include_photos_albums=false`);
+        if (detectedTripsReqSeq.get(targetElId) !== seq) return;
+        el.innerHTML = renderDetectedTripsHtml(year, fast.trips || [], { checkingPhotos: true });
+
+        const full = await api(`/api/years/${encodeURIComponent(year)}/trips?include_photos_albums=true`);
+        if (detectedTripsReqSeq.get(targetElId) !== seq) return;
+        el.innerHTML = renderDetectedTripsHtml(year, full.trips || [], { checkingPhotos: false });
+      } catch (err) {
+        if (detectedTripsReqSeq.get(targetElId) !== seq) return;
+        el.innerHTML = `<div class="text-red-600">Could not check trips: ${esc(err.message)}</div>`;
+      }
+    }
+
+    function stripTripDateSuffix(name) {
+      return String(name || '').replace(/(?:_\d{4}-\d{2}-\d{2}){1,2}$/, '').replace(/^_+|_+$/g, '');
     }
 
     function exportPathPreview(p) {
       const year = (p.start_date || p.end_date || p.id || '').match(/\d{4}/)?.[0] || new Date().getFullYear();
       if (p.type === 'yearly') return `${year}/Full_Year_${year}/`;
       return `${year}/${p.name || 'Trip'}/`;
+    }
+
+    function exportFilenamePreview(p) {
+      const sampleDate = (p.start_date || `${new Date().getFullYear()}-01-01`).slice(0, 10);
+      if (p.type === 'yearly') return `${sampleDate}_<Trip_or_Location>_001.jpg`;
+      const trip = stripTripDateSuffix(p.name) || 'Trip';
+      return `${sampleDate}_${trip}_001.jpg`;
     }
 
     function updatePresetButtons() {
@@ -1010,11 +1098,15 @@
       const p = currentProject();
       if (!p) return;
       $('exportBtn').disabled = true;
-      $('scanStatus').textContent = 'Exporting kept photos to folder...';
+      $('scanStatus').textContent = 'Exporting print-ready sRGB JPEGs to folder...';
       try {
         const res = await api(`/api/projects/${encodeURIComponent(p.id)}/export`, { method: 'POST', body: JSON.stringify({ status: 'keep' }) });
-        $('scanStatus').textContent = `Exported ${res.copied}/${res.requested} photos to ${res.dest_dir}`;
-        if (res.missing?.length) $('scanStatus').textContent += ` (${res.missing.length} missing/cloud-only not copied)`;
+        const parts = [`Exported ${res.copied}/${res.requested} print-ready sRGB JPEGs`];
+        if (res.edited_used) parts.push(`${res.edited_used} with Photos edits`);
+        let msg = `${parts.join(' · ')} to ${res.dest_dir}`;
+        if (res.missing?.length) msg += ` (${res.missing.length} missing/cloud-only)`;
+        if (res.errors?.length) msg += ` (${res.errors.length} failed)`;
+        $('scanStatus').textContent = msg;
       } catch (err) {
         alert('Export failed: ' + err.message);
         $('scanStatus').textContent = 'Export failed.';
@@ -1043,16 +1135,66 @@
         const el = $(id);
         if (el && el.closest('label')) el.closest('label').classList.toggle('hidden', yearly);
       }
+      const modalTripsWrap = $('modalDetectedTripsWrap');
+      if (modalTripsWrap) modalTripsWrap.classList.toggle('hidden', !yearly);
       const name = $('pName');
       if (yearly) {
-        const y = $('pYear')?.value || new Date().getFullYear();
+        const y = $('pYear')?.value || String(new Date().getFullYear());
         name.placeholder = `Full Year ${y}`;
         if (!name.value.trim() || /^Full[ _]Year[ _]\d{4}$/i.test(name.value.trim())) {
           name.value = `Full_Year_${y}`;
         }
+        if ($('modalDetectedYear')) $('modalDetectedYear').textContent = y;
+        loadDetectedTrips(y, 'modalDetectedTripsList').catch(() => {});
       } else {
-        name.placeholder = 'San Francisco (Nov-Dec 2026)';
+        name.placeholder = 'San Francisco';
         if (/^Full[ _]Year[ _]\d{4}$/i.test(name.value.trim())) name.value = '';
+      }
+    }
+
+    async function renameCurrentProject() {
+      const p = currentProject();
+      if (!p || p.type !== 'trip') return;
+      const currentDisplay = stripTripDateSuffix(p.name).replace(/_/g, ' ');
+      const next = window.prompt('New trip name (dates are kept automatically):', currentDisplay);
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) { alert('Trip name cannot be empty.'); return; }
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(p.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: trimmed }),
+        });
+        await loadProjects();
+        state.currentProjectId = res.project?.id || p.id;
+        renderProjectSelect();
+        renderProjectMeta();
+        $('scanStatus').textContent = `Renamed project to ${res.project?.name || trimmed}.`;
+      } catch (err) {
+        alert('Rename failed: ' + err.message);
+      }
+    }
+
+    async function deleteCurrentProject() {
+      const p = currentProject();
+      if (!p) return;
+      const confirmed = window.confirm(
+        `Remove project "${p.name}" from Photo Curator?\n\n` +
+        `This deletes the project and its triage decisions here, but will NOT touch your Apple Photos library, synced Photos albums, or any already-exported folders.`
+      );
+      if (!confirmed) return;
+      stopScan();
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+        state.currentProjectId = null;
+        await loadProjects();
+        renderProjectSelect();
+        renderProjectMeta();
+        await loadProjectPhotos();
+        await loadBalance();
+        $('scanStatus').textContent = `Removed project ${p.name} (exported folders & Photos albums untouched).`;
+      } catch (err) {
+        alert('Delete failed: ' + err.message);
       }
     }
 
@@ -1204,12 +1346,26 @@
     });
 
     $('refreshProjectsBtn').addEventListener('click', () => loadProjects().catch(err => alert(err.message)));
+    $('renameProjectBtn').addEventListener('click', renameCurrentProject);
+    $('deleteProjectBtn').addEventListener('click', deleteCurrentProject);
     $('newProjectBtn').addEventListener('click', openProjectModal);
     $('closeProjectModal').addEventListener('click', closeProjectModal);
     $('cancelProjectModal').addEventListener('click', closeProjectModal);
     $('saveProjectBtn').addEventListener('click', saveProject);
     $('pType').addEventListener('change', syncProjectFormMode);
     const pYear = $('pYear'); if (pYear) pYear.addEventListener('change', syncProjectFormMode);
+    const modalRecheck = $('modalRecheckTripsBtn');
+    if (modalRecheck) modalRecheck.addEventListener('click', () => {
+      const y = $('pYear')?.value || String(new Date().getFullYear());
+      loadDetectedTrips(y, 'modalDetectedTripsList').catch(() => {});
+    });
+    const yearlyRecheck = $('recheckYearlyTripsBtn');
+    if (yearlyRecheck) yearlyRecheck.addEventListener('click', () => {
+      const p = currentProject();
+      if (!p) return;
+      const y = (p.start_date || p.end_date || p.id || '').match(/\d{4}/)?.[0] || String(new Date().getFullYear());
+      loadDetectedTrips(y, 'yearlyDetectedTripsList').catch(() => {});
+    });
     $('projectSelect').addEventListener('change', async (e) => {
       state.currentProjectId = e.target.value || null;
       renderProjectMeta();
