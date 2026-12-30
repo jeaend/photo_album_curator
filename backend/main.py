@@ -29,6 +29,7 @@ from .db import (
     row_to_dict,
     get_setting,
     set_setting,
+    reject_stack_losers,
     set_project_photo_status,
     set_stack_winner,
     update_project_targets,
@@ -407,7 +408,15 @@ def api_triage(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if status not in ("keep", "maybe", "reject", "unreviewed"):
         raise HTTPException(status_code=400, detail="invalid status")
     row = set_project_photo_status(project_id, photo_uuid, status)
-    return {"ok": True, "project_id": project_id, "photo_uuid": photo_uuid, "status": status, "row": row}
+    rejected_losers = reject_stack_losers(project_id, photo_uuid) if status in ("keep", "maybe", "reject") else []
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "photo_uuid": photo_uuid,
+        "status": status,
+        "row": row,
+        "rejected_stack_losers": rejected_losers,
+    }
 
 
 @app.post("/api/projects/{project_id}/stack-winner")

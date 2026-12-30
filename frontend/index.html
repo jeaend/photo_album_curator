@@ -651,38 +651,62 @@
     }
 
     // ---------- Triage ----------
-    async function setStatus(uuid, status, { recordHistory = true } = {}) {
+    async function setStatus(uuid, status, { recordHistory = true, advance = true } = {}) {
       const p = currentProject();
       if (!p || !uuid) return;
       const photo = state.photos.get(uuid);
       if (!photo) return;
       const prev = photoStatus(photo);
-      if (prev === status) {
-        if (['keep','reject','maybe'].includes(status)) selectNext();
-        return;
-      }
-      if (recordHistory) state.history.push({ uuid, prev, next: status });
+      const decisive = ['keep', 'reject', 'maybe'].includes(status);
+      if (prev === status && !decisive) return;
+      if (prev !== status && recordHistory) state.history.push({ uuid, prev, next: status });
+
+      // Optimistic winner decision + auto-reject other members of its stack
+      const prevLoserStatuses = new Map();
+      const autoRejectLosers = () => {
+        if (!decisive || !photo.cluster_id || !photo.is_stack_winner) return;
+        for (const m of clusterMembers(photo.cluster_id)) {
+          if (m.uuid !== photo.uuid) {
+            prevLoserStatuses.set(m.uuid, m.status);
+            m.status = 'reject';
+            state.photos.set(m.uuid, m);
+          }
+        }
+      };
       photo.status = status;
       state.photos.set(uuid, photo);
-      // optimistic UI
+      autoRejectLosers();
       renderGrid();
       renderProgress();
       renderCurrent();
+      if (decisive && advance) selectNext();
       try {
-        await api(`/api/projects/${encodeURIComponent(p.id)}/triage`, {
+        const res = await api(`/api/projects/${encodeURIComponent(p.id)}/triage`, {
           method: 'PATCH',
           body: JSON.stringify({ uuid, status }),
         });
-        // refresh yearly balance occasionally/after triage
+        if (res.rejected_stack_losers?.length) {
+          for (const loserUuid of res.rejected_stack_losers) {
+            const m = state.photos.get(loserUuid);
+            if (m) { m.status = 'reject'; state.photos.set(loserUuid, m); }
+          }
+          renderGrid();
+          renderProgress();
+        }
         if (p.type === 'yearly') loadBalance().catch(() => {});
       } catch (err) {
         console.error(err);
         // revert on failure
         photo.status = prev;
         state.photos.set(uuid, photo);
+        for (const [loserUuid, loserStatus] of prevLoserStatuses.entries()) {
+          const m = state.photos.get(loserUuid);
+          if (m) { m.status = loserStatus; state.photos.set(loserUuid, m); }
+        }
         renderGrid();
         renderProgress();
         renderCurrent();
+        selectByUuid(uuid);
         alert('Failed to update status: ' + err.message);
       }
     }
@@ -718,7 +742,7 @@
       const last = state.history.pop();
       if (!last) { selectPrev(); return; }
       // undo without pushing new history
-      await setStatus(last.uuid, last.prev, { recordHistory: false });
+      await setStatus(last.uuid, last.prev, { recordHistory: false, advance: false });
       selectByUuid(last.uuid);
     }
 
@@ -726,7 +750,7 @@
     function openStackModal(clusterId) {
       const members = clusterMembers(clusterId);
       if (!members.length) return;
-      $('stackModalMeta').textContent = `${clusterId} · ${members.length} photos · choose the winner to keep as the stack representative`;
+      $('stackModalMeta').textContent = `${clusterId} · ${members.length} photos · choose the winner; all others in this stack are automatically rejected`;
       const grid = $('stackGrid');
       grid.innerHTML = '';
       for (const p of members) {
@@ -739,7 +763,10 @@
           <div class="p-3">
             <div class="flex items-center justify-between gap-2 mb-2">
               <div class="text-sm font-medium truncate">${esc(p.filename || p.uuid)}</div>
-              ${p.is_stack_winner ? '<span class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Winner</span>' : ''}
+              <div class="flex gap-1 shrink-0">
+                ${p.is_stack_winner ? '<span class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Winner</span>' : ''}
+                ${!p.is_stack_winner && photoStatus(p) === 'reject' ? '<span class="text-xs px-2 py-1 rounded-full bg-red-100 text-red-700">Rejected</span>' : ''}
+              </div>
             </div>
             <div class="text-xs text-gray-600 space-y-1 mb-3">
               <div>Quality ${fmtNum(p.quality_score, 0)} · Sharpness ${fmtNum(p.sharpness, 0)} · Exposure ${fmtNum(p.exposure_score, 2)}</div>
@@ -765,13 +792,15 @@
           method: 'POST',
           body: JSON.stringify({ cluster_id: clusterId, winner_uuid: winnerUuid }),
         });
-        // update local state
+        // update local state: winner keeps its status, all other stack members are auto-rejected
         for (const m of clusterMembers(clusterId)) {
           m.is_stack_winner = (m.uuid === winnerUuid);
+          if (m.uuid !== winnerUuid) m.status = 'reject';
           state.photos.set(m.uuid, m);
         }
         state.selectedUuid = winnerUuid;
         renderGrid();
+        renderProgress();
         openStackModal(clusterId); // refresh modal
         renderCurrent();
       } catch (err) {

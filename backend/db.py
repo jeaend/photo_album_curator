@@ -284,18 +284,51 @@ def set_project_photo_status(project_id: str, photo_uuid: str, status: str) -> d
 
 
 def set_stack_winner(project_id: str, cluster_id: str, winner_uuid: str) -> None:
+    """Make winner_uuid the stack representative and auto-reject all other members."""
     with db_session() as conn:
         conn.execute(
             """
             UPDATE project_photos
             SET is_stack_winner = CASE WHEN photo_uuid = ? THEN 1 ELSE 0 END,
+                status = CASE WHEN photo_uuid = ? THEN status ELSE 'reject' END,
                 updated_at = ?
             WHERE project_id = ? AND photo_uuid IN (
                 SELECT uuid FROM photos WHERE cluster_id = ?
             )
             """,
-            (winner_uuid, utc_now(), project_id, cluster_id),
+            (winner_uuid, winner_uuid, utc_now(), project_id, cluster_id),
         )
+
+
+def reject_stack_losers(project_id: str, winner_uuid: str) -> list[str]:
+    """Auto-reject all other members of the winner's stack. Returns rejected UUIDs."""
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT p.cluster_id FROM photos p
+            JOIN project_photos pp ON pp.photo_uuid = p.uuid
+            WHERE pp.project_id = ? AND pp.photo_uuid = ? AND pp.is_stack_winner = 1
+            """,
+            (project_id, winner_uuid),
+        ).fetchone()
+        if not row or not row["cluster_id"]:
+            return []
+        others = conn.execute(
+            """
+            SELECT p.uuid FROM photos p
+            JOIN project_photos pp ON pp.photo_uuid = p.uuid
+            WHERE pp.project_id = ? AND p.cluster_id = ? AND p.uuid != ?
+            """,
+            (project_id, row["cluster_id"], winner_uuid),
+        ).fetchall()
+        uuids = [r["uuid"] for r in others]
+        if uuids:
+            placeholders = ",".join("?" for _ in uuids)
+            conn.execute(
+                f"UPDATE project_photos SET status='reject', updated_at=? WHERE project_id=? AND photo_uuid IN ({placeholders})",
+                [utc_now(), project_id, *uuids],
+            )
+        return uuids
 
 
 def list_project_photos(project_id: str, status: str | None = None) -> list[dict[str, Any]]:

@@ -76,7 +76,7 @@ Open: http://127.0.0.1:8000
 1. Click **New project**.
 2. Choose **Trip book** (date range + optional location radius) or **Yearly book** (year dropdown).
 3. Click **Resume scan** to continue scanning only photos not yet scanned for this project, or **Fresh scan** to re-check the whole scope. Your keep/maybe/reject decisions are preserved.
-4. Triage from the **Current photo** card at the top (one unreviewed stack winner at a time, with Keep / Maybe / Reject / Undo buttons or arrow keys). The full grid sits below when you scroll down; stack losers stay hidden everywhere (click a stack badge to compare and swap the winner).
+4. Triage from the **Current photo** card at the top (one unreviewed stack winner at a time, with Keep / Maybe / Reject / Undo buttons or arrow keys). The full grid sits below when you scroll down; stack losers stay hidden everywhere. Click a stack badge to compare and swap the winner — choosing a winner, or deciding Keep/Maybe/Reject on the shown winner, automatically rejects all other photos in that stack.
 5. Click **Sync to Photos** to create/update the year folder and album with kept photos.
 6. Optionally click **Choose export spot…** to pick a base folder in Finder (saved locally for future exports). Click **Use default** to go back to `photo-curator/exports/`.
 7. Click **Export folder** to copy kept originals to `<base>/<year>/<album_name>/`.
