@@ -1,0 +1,1162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Photo Book Curator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { color-scheme: light; }
+    body { background: #f7f7f5; color: #1c1c1a; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .masonry { column-count: 2; column-gap: 12px; }
+    @media (min-width: 900px) { .masonry { column-count: 3; } }
+    @media (min-width: 1300px) { .masonry { column-count: 4; } }
+    @media (min-width: 1700px) { .masonry { column-count: 5; } }
+    .card { break-inside: avoid; margin-bottom: 12px; }
+    .thumb { transition: transform 160ms ease, box-shadow 160ms ease, opacity 200ms ease; }
+    .card:hover .thumb { transform: translateY(-1px); }
+    .pulse-ring { animation: pulseRing 1.2s ease-in-out infinite; }
+    @keyframes pulseRing { 0% { box-shadow: 0 0 0 0 rgba(59,130,246,0.35);} 70% { box-shadow: 0 0 0 10px rgba(59,130,246,0);} 100% { box-shadow: 0 0 0 0 rgba(59,130,246,0);} }
+    .slide-in { animation: slideIn 180ms ease-out; }
+    @keyframes slideIn { from { opacity: 0; transform: translateY(6px) scale(0.98);} to { opacity: 1; transform: translateY(0) scale(1);} }
+    .badge { font-size: 11px; line-height: 1; padding: 4px 8px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.08); background: white; }
+    .status-keep { outline: 2px solid #16a34a; outline-offset: 2px; }
+    .status-maybe { outline: 2px solid #d97706; outline-offset: 2px; }
+    .status-reject { outline: 2px solid #dc2626; outline-offset: 2px; opacity: 0.55; }
+    .selected { box-shadow: 0 0 0 3px #2563eb; }
+    .keycap { min-width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid #d4d4d0; background: #fff; font-size: 12px; padding: 0 6px; box-shadow: 0 1px 0 #d4d4d0; }
+    .metric { background: #fff; border: 1px solid #e7e7e4; border-radius: 10px; padding: 8px 10px; }
+    .modal-backdrop { background: rgba(0,0,0,0.45); }
+    .stack-pill { background: rgba(17,24,39,0.75); color: white; }
+    .winner-star { background: rgba(22,163,74,0.92); color: white; }
+  </style>
+</head>
+<body class="min-h-screen">
+  <div class="max-w-[1800px] mx-auto p-4 md:p-6">
+    <header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between mb-5">
+      <div>
+        <div class="text-xs uppercase tracking-[0.18em] text-gray-500 mb-1">Local / Private / Apple Photos</div>
+        <h1 class="text-3xl md:text-4xl font-semibold tracking-tight">Photo Book Curator</h1>
+        <p class="text-sm text-gray-600 mt-2 max-w-3xl">Score, group, and triage photos locally. Builds real Apple Photos albums and export folders using <span class="font-mono">year/trips/...</span> and <span class="font-mono">year/full_year_&lt;year&gt;</span>.</p>
+      </div>
+      <div class="flex gap-2 items-center">
+        <button id="refreshProjectsBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Refresh</button>
+        <button id="newProjectBtn" class="px-3 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-sm">New project</button>
+      </div>
+    </header>
+
+    <!-- Project / scan controls -->
+    <section class="grid grid-cols-1 xl:grid-cols-[420px_minmax(0,1fr)] gap-4 mb-4">
+      <div class="bg-white border rounded-2xl p-4 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold">Project</h2>
+          <span id="projectTypeBadge" class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">none</span>
+        </div>
+        <label class="block text-sm text-gray-600 mb-1">Select project</label>
+        <select id="projectSelect" class="w-full border rounded-lg px-3 py-2 bg-white mb-3 text-sm"></select>
+
+        <div id="projectMeta" class="text-sm text-gray-700 space-y-1 mb-4">
+          <div class="text-gray-500">No project selected.</div>
+        </div>
+
+        <div class="flex flex-wrap gap-2 mb-3">
+          <button id="startScanBtn" class="px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm disabled:opacity-50">Resume scan</button>
+          <button id="freshScanBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Fresh scan</button>
+          <button id="stopScanBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50" disabled>Stop</button>
+          <button id="syncBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Sync to Photos</button>
+          <button id="exportBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Export folder</button>
+          <button id="chooseExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Choose export spot…</button>
+          <button id="resetExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Use default</button>
+        </div>
+        <div id="exportBaseInfo" class="text-xs text-gray-500 mb-3">Export base: default (project/exports)</div>
+        <p class="text-xs text-gray-500 -mt-1 mb-3">Resume skips photos already scanned for this project. Fresh scan re-checks the whole scope (keeps your keep/maybe/reject decisions).</p>
+
+        <div class="border-t pt-3 space-y-3">
+          <div>
+            <div class="flex items-center justify-between text-sm mb-1">
+              <span class="text-gray-600">Selection progress</span>
+              <span id="progressLabel" class="font-medium">0 / 0 kept</span>
+            </div>
+            <div class="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+              <div id="progressBar" class="h-full bg-green-600 rounded-full" style="width:0%"></div>
+            </div>
+            <div id="targetLabel" class="text-xs text-gray-500 mt-1">Target: —</div>
+          </div>
+
+          <div id="tripControls" class="hidden">
+            <label class="block text-sm text-gray-600 mb-1">Pacing preset</label>
+            <div class="flex gap-2">
+              <button data-preset="highlight" class="preset-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Highlight</button>
+              <button data-preset="balanced" class="preset-btn px-3 py-1.5 rounded-lg border text-sm bg-gray-900 text-white">Balanced</button>
+              <button data-preset="deep_dive" class="preset-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Deep Dive</button>
+            </div>
+            <p class="text-xs text-gray-500 mt-2">Highlight 3–4/day · Balanced 6–8/day · Deep dive 10–12/day</p>
+          </div>
+
+          <div id="yearlyControls" class="hidden">
+            <div class="flex items-center justify-between text-sm mb-1">
+              <span class="text-gray-600">Trips vs in-betweens (kept)</span>
+              <span id="balanceLabel" class="text-gray-700">0 / 0</span>
+            </div>
+            <div class="w-full h-3 bg-gray-100 rounded-full overflow-hidden flex">
+              <div id="balanceTrips" class="h-full bg-blue-600" style="width:0%"></div>
+              <div id="balanceBetween" class="h-full bg-amber-500" style="width:0%"></div>
+            </div>
+            <div class="flex justify-between text-[11px] text-gray-500 mt-1">
+              <span><span class="inline-block w-2 h-2 rounded-full bg-blue-600 mr-1"></span>Trip highlights</span>
+              <span><span class="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1"></span>In-betweens</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live scan spotlight -->
+      <div class="bg-white border rounded-2xl p-4 shadow-sm min-w-0">
+        <div class="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 class="font-semibold">Live scan spotlight</h2>
+            <p id="scanStatus" class="text-sm text-gray-500">Idle. Pick a project and start a scan.</p>
+          </div>
+          <div class="text-right">
+            <div id="scanCount" class="text-sm font-medium text-gray-800">0 / 0</div>
+            <div class="text-xs text-gray-500">analyzed</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-4">
+          <div class="relative bg-gray-100 rounded-xl overflow-hidden aspect-[4/5] border">
+            <img id="spotlightImg" alt="" class="w-full h-full object-cover hidden" />
+            <div id="spotlightEmpty" class="absolute inset-0 flex items-center justify-center text-sm text-gray-500 p-6 text-center">The currently analyzed photo will appear here.</div>
+            <div id="spotlightPulse" class="hidden absolute top-3 left-3 px-2 py-1 rounded-full bg-blue-600 text-white text-xs pulse-ring">Analyzing</div>
+          </div>
+          <div class="min-w-0">
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+              <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Sharpness</div><div id="mSharpness" class="text-lg font-semibold">—</div></div>
+              <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Exposure</div><div id="mExposure" class="text-lg font-semibold">—</div></div>
+              <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Quality</div><div id="mQuality" class="text-lg font-semibold">—</div></div>
+              <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Orientation</div><div id="mOrientation" class="text-lg font-semibold">—</div></div>
+            </div>
+            <div class="flex flex-wrap gap-2 mb-3" id="spotlightBadges"></div>
+            <div class="text-sm text-gray-700 space-y-1 min-w-0">
+              <div class="truncate"><span class="text-gray-500">File:</span> <span id="mFilename">—</span></div>
+              <div class="truncate"><span class="text-gray-500">Taken:</span> <span id="mTaken">—</span></div>
+              <div class="truncate"><span class="text-gray-500">Place:</span> <span id="mPlace">—</span></div>
+              <div class="truncate"><span class="text-gray-500">Cluster:</span> <span id="mCluster">—</span></div>
+            </div>
+
+            <div class="mt-5 border-t pt-4">
+              <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">One-hand triage</div>
+              <div class="flex flex-wrap gap-3 items-center text-sm text-gray-700">
+                <span class="inline-flex items-center gap-2"><span class="keycap">←</span> Reject</span>
+                <span class="inline-flex items-center gap-2"><span class="keycap">↑</span> Maybe</span>
+                <span class="inline-flex items-center gap-2"><span class="keycap">→</span> Keep</span>
+                <span class="inline-flex items-center gap-2"><span class="keycap">↓</span> Undo / back</span>
+              </div>
+              <p class="text-xs text-gray-500 mt-2">Triage works while scanning. Click a photo to select it; click a stack badge to compare and swap winner.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Yearly month breakdown -->
+    <section id="yearlyBreakdown" class="hidden bg-white border rounded-2xl p-4 shadow-sm mb-4">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold">Yearly balance (Jan–Dec)</h2>
+        <div class="text-xs text-gray-500">Shows kept picks per month across trip highlights and in-betweens</div>
+      </div>
+      <div id="monthGrid" class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12 gap-2"></div>
+    </section>
+
+    <!-- Filter / stats bar -->
+    <section class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-3">
+      <div class="flex flex-wrap gap-2 items-center">
+        <span class="text-sm text-gray-600">Filter:</span>
+        <button data-filter="all" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-gray-900 text-white">All</button>
+        <button data-filter="unreviewed" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Unreviewed</button>
+        <button data-filter="keep" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Keep</button>
+        <button data-filter="maybe" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Maybe</button>
+        <button data-filter="reject" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Reject</button>
+      </div>
+      <div id="gridStats" class="text-sm text-gray-600">0 photos</div>
+    </section>
+
+    <!-- Masonry grid -->
+    <main id="grid" class="masonry"></main>
+    <div id="emptyState" class="hidden py-16 text-center text-gray-500">
+      <div class="text-lg font-medium mb-2">No photos loaded yet</div>
+      <div class="text-sm">Create/select a project and run a scan. Photos will appear here as they are analyzed.</div>
+    </div>
+  </div>
+
+  <!-- New project modal -->
+  <div id="projectModal" class="hidden fixed inset-0 z-40 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-2xl w-full p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-semibold">Create project</h3>
+        <button id="closeProjectModal" class="text-gray-500 hover:text-black">✕</button>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <label class="text-sm">Type
+          <select id="pType" class="mt-1 w-full border rounded-lg px-3 py-2">
+            <option value="trip">Trip book</option>
+            <option value="yearly">Yearly book</option>
+          </select>
+        </label>
+        <label class="text-sm">Name
+          <input id="pName" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="San Francisco (Nov-Dec 2026)" />
+        </label>
+        <label class="text-sm hidden" id="pYearWrap">Year
+          <select id="pYear" class="mt-1 w-full border rounded-lg px-3 py-2"></select>
+        </label>
+        <label class="text-sm" id="pStartWrap">Start date
+          <input id="pStart" type="date" class="mt-1 w-full border rounded-lg px-3 py-2" />
+        </label>
+        <label class="text-sm" id="pEndWrap">End date
+          <input id="pEnd" type="date" class="mt-1 w-full border rounded-lg px-3 py-2" />
+        </label>
+        <label class="text-sm">Center lat (optional)
+          <input id="pLat" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="37.7749" />
+        </label>
+        <label class="text-sm">Center lon (optional)
+          <input id="pLon" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="-122.4194" />
+        </label>
+        <label class="text-sm">Radius km (optional)
+          <input id="pRadius" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="50" />
+        </label>
+        <label class="text-sm">Pacing preset
+          <select id="pPreset" class="mt-1 w-full border rounded-lg px-3 py-2">
+            <option value="highlight">Highlight (3-4/day)</option>
+            <option value="balanced" selected>Balanced (6-8/day)</option>
+            <option value="deep_dive">Deep Dive (10-12/day)</option>
+          </select>
+        </label>
+      </div>
+      <p class="text-xs text-gray-500 mt-3">Trip tip: set a date range and optional location radius. Missing-GPS photos inside the date range can still be included during scan. Yearly books scan the selected year but exclude dates already covered by trip projects (so trip favorites can be curated separately later).</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <button id="cancelProjectModal" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Cancel</button>
+        <button id="saveProjectBtn" class="px-3 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-sm">Create project</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stack comparison modal -->
+  <div id="stackModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-6xl w-full p-5 max-h-[90vh] overflow-auto">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h3 class="text-lg font-semibold">Duplicate stack</h3>
+          <p id="stackModalMeta" class="text-sm text-gray-500"></p>
+        </div>
+        <button id="closeStackModal" class="text-gray-500 hover:text-black">✕</button>
+      </div>
+      <div id="stackGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </div>
+  </div>
+
+  <script>
+    const API = ''; // same origin
+    const state = {
+      projects: [],
+      currentProjectId: null,
+      photos: new Map(), // uuid -> photo
+      order: [], // uuids in display order
+      clusters: new Map(), // cluster_id -> [uuids]
+      selectedUuid: null,
+      filter: 'all',
+      scanning: false,
+      eventSource: null,
+      scanTotal: 0,
+      scanDone: 0,
+      history: [], // triage undo stack
+    };
+
+    // ---------- Utilities ----------
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return (s ?? '').toString().replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function fmtNum(v, digits=1) { return (v === null || v === undefined || Number.isNaN(Number(v))) ? '—' : Number(v).toFixed(digits); }
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      try { const d = new Date(iso); if (isNaN(d)) return iso; return d.toLocaleString(); } catch { return iso; }
+    }
+    function currentProject() { return state.projects.find(p => p.id === state.currentProjectId) || null; }
+    function photoStatus(p) { return p.status || 'unreviewed'; }
+
+    async function api(path, opts={}) {
+      const res = await fetch(API + path, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try { const data = await res.json(); msg = data.detail || JSON.stringify(data); } catch {}
+        throw new Error(msg);
+      }
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) return res.json();
+      return res.text();
+    }
+
+    // ---------- Projects ----------
+    async function loadProjects() {
+      state.projects = await api('/api/projects');
+      renderProjectSelect();
+      if (state.currentProjectId) {
+        const exists = state.projects.some(p => p.id === state.currentProjectId);
+        if (!exists) state.currentProjectId = state.projects[0]?.id || null;
+      } else {
+        state.currentProjectId = state.projects[0]?.id || null;
+      }
+      renderProjectMeta();
+      await loadProjectPhotos();
+      await loadBalance();
+    }
+
+    function renderProjectSelect() {
+      const sel = $('projectSelect');
+      sel.innerHTML = '';
+      if (!state.projects.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No projects yet';
+        sel.appendChild(opt);
+        return;
+      }
+      for (const p of state.projects) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `${p.name} (${p.type})`;
+        if (p.id === state.currentProjectId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+
+    function renderProjectMeta() {
+      const p = currentProject();
+      const meta = $('projectMeta');
+      const badge = $('projectTypeBadge');
+      badge.textContent = p ? p.type : 'none';
+      badge.className = 'text-xs px-2 py-1 rounded-full ' + (p?.type === 'yearly' ? 'bg-amber-100 text-amber-800' : p?.type === 'trip' ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-700');
+      if (!p) {
+        meta.innerHTML = '<div class="text-gray-500">No project selected.</div>';
+        $('tripControls').classList.add('hidden');
+        $('yearlyControls').classList.add('hidden');
+        $('yearlyBreakdown').classList.add('hidden');
+        return;
+      }
+      const range = (p.start_date || p.end_date) ? `${p.start_date || '—'} to ${p.end_date || '—'}` : 'No date range';
+      const loc = (p.center_lat != null && p.center_lon != null) ? `${Number(p.center_lat).toFixed(4)}, ${Number(p.center_lon).toFixed(4)} r=${p.radius_km ?? '—'}km` : 'No location filter';
+      meta.innerHTML = `
+        <div class="font-medium text-gray-900">${esc(p.name)}</div>
+        <div><span class="text-gray-500">Dates:</span> ${esc(range)}</div>
+        <div><span class="text-gray-500">Location:</span> ${esc(loc)}</div>
+        <div><span class="text-gray-500">Export:</span> <span class="font-mono text-xs">${esc(exportPathPreview(p))}</span></div>
+      `;
+      $('tripControls').classList.toggle('hidden', p.type !== 'trip');
+      $('yearlyControls').classList.toggle('hidden', p.type !== 'yearly');
+      $('yearlyBreakdown').classList.toggle('hidden', p.type !== 'yearly');
+      updatePresetButtons();
+      renderProgress();
+    }
+
+    function exportPathPreview(p) {
+      const year = (p.start_date || p.end_date || p.id || '').match(/\d{4}/)?.[0] || new Date().getFullYear();
+      if (p.type === 'yearly') return `${year}/full_year_${year}/`;
+      const name = (p.name || 'trip').replace(/^Book\s*-\s*Trip:\s*/i,'').replace(/^Book\s*-\s*/i,'').trim();
+      const slug = name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0,60) || 'trip';
+      return `${year}/trips/${slug}/`;
+    }
+
+    function updatePresetButtons() {
+      const p = currentProject();
+      document.querySelectorAll('.preset-btn').forEach(btn => {
+        const active = p && btn.dataset.preset === (p.pacing_preset || 'balanced');
+        btn.className = 'preset-btn px-3 py-1.5 rounded-lg border text-sm ' + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white');
+      });
+    }
+
+    async function loadProjectPhotos() {
+      state.photos.clear();
+      state.order = [];
+      state.clusters.clear();
+      state.selectedUuid = null;
+      state.history = [];
+      const p = currentProject();
+      if (!p) { renderGrid(); return; }
+      const rows = await api(`/api/projects/${encodeURIComponent(p.id)}/photos`);
+      for (const row of rows) {
+        ingestPhoto(row, { resort: false });
+      }
+      sortOrder();
+      // select first unreviewed or first
+      state.selectedUuid = state.order.find(u => photoStatus(state.photos.get(u)) === 'unreviewed') || state.order[0] || null;
+      renderGrid();
+      renderProgress();
+      updateSpotlightFromSelection();
+    }
+
+    async function loadBalance() {
+      const p = currentProject();
+      if (!p || p.type !== 'yearly') return;
+      const data = await api(`/api/projects/${encodeURIComponent(p.id)}/balance`);
+      renderYearlyBalance(data);
+    }
+
+    function renderYearlyBalance(data) {
+      const trips = data.trips_kept || 0;
+      const between = data.in_betweens_kept || 0;
+      const total = Math.max(1, trips + between);
+      $('balanceTrips').style.width = `${(trips / total) * 100}%`;
+      $('balanceBetween').style.width = `${(between / total) * 100}%`;
+      $('balanceLabel').textContent = `${trips} trips / ${between} in-betweens`;
+
+      const grid = $('monthGrid');
+      grid.innerHTML = '';
+      const max = Math.max(1, ...data.months.map(m => m.keep || 0));
+      for (const m of data.months) {
+        const keep = m.keep || 0;
+        const h = Math.max(4, Math.round((keep / max) * 64));
+        const el = document.createElement('div');
+        el.className = 'border rounded-xl p-2 bg-gray-50';
+        el.innerHTML = `
+          <div class="text-[11px] text-gray-500 mb-2">${esc(m.name)}</div>
+          <div class="h-16 flex items-end mb-2"><div class="w-full bg-blue-500/80 rounded-md" style="height:${h}px"></div></div>
+          <div class="text-xs"><span class="font-semibold">${keep}</span> <span class="text-gray-500">kept</span></div>
+          <div class="text-[11px] text-gray-500">${m.total || 0} seen</div>
+        `;
+        grid.appendChild(el);
+      }
+    }
+
+    // ---------- Photo / cluster state ----------
+    function ingestPhoto(raw, { resort = true } = {}) {
+      if (!raw || !raw.uuid) return;
+      const prev = state.photos.get(raw.uuid) || {};
+      const photo = { ...prev, ...raw, status: raw.status || prev.status || 'unreviewed' };
+      state.photos.set(photo.uuid, photo);
+      if (!state.order.includes(photo.uuid)) state.order.push(photo.uuid);
+      rebuildClusterIndex(photo);
+      // when a winner changes, demote other photos in cluster locally
+      if (photo.cluster_id && photo.is_stack_winner) {
+        for (const [uuid, p] of state.photos.entries()) {
+          if (p.cluster_id === photo.cluster_id && uuid !== photo.uuid) {
+            p.is_stack_winner = false;
+            state.photos.set(uuid, p);
+          }
+        }
+      }
+      if (resort) sortOrder();
+    }
+
+    function rebuildClusterIndex(photo) {
+      // remove uuid from any cluster list first
+      for (const [cid, list] of state.clusters.entries()) {
+        const idx = list.indexOf(photo.uuid);
+        if (idx >= 0) list.splice(idx, 1);
+        if (!list.length) state.clusters.delete(cid);
+      }
+      if (photo.cluster_id) {
+        const list = state.clusters.get(photo.cluster_id) || [];
+        if (!list.includes(photo.uuid)) list.push(photo.uuid);
+        state.clusters.set(photo.cluster_id, list);
+      }
+    }
+
+    function sortOrder() {
+      state.order.sort((a,b) => {
+        const pa = state.photos.get(a) || {}; const pb = state.photos.get(b) || {};
+        const ta = pa.taken_at || ''; const tb = pb.taken_at || '';
+        if (ta < tb) return -1; if (ta > tb) return 1;
+        return a.localeCompare(b);
+      });
+    }
+
+    function clusterMembers(clusterId) {
+      const ids = state.clusters.get(clusterId) || [];
+      return ids.map(id => state.photos.get(id)).filter(Boolean).sort((a,b) => (b.quality_score||0)-(a.quality_score||0));
+    }
+
+    function visiblePhotos() {
+      const filter = state.filter;
+      const out = [];
+      for (const uuid of state.order) {
+        const p = state.photos.get(uuid);
+        if (!p) continue;
+        // Hide stack losers everywhere in the grid; losers are only shown in the stack comparison modal.
+        if (p.cluster_id && !p.is_stack_winner) continue;
+        const st = photoStatus(p);
+        if (filter === 'all') { out.push(p); continue; }
+        if (st === filter) out.push(p);
+      }
+      return out;
+    }
+
+    // ---------- Rendering ----------
+    function renderGrid() {
+      const grid = $('grid');
+      grid.innerHTML = '';
+      const items = visiblePhotos();
+      $('emptyState').classList.toggle('hidden', items.length !== 0);
+      $('gridStats').textContent = `${items.length} shown · ${state.photos.size} loaded · ${state.clusters.size} stacks`;
+      for (const p of items) {
+        grid.appendChild(renderCard(p));
+      }
+    }
+
+    function renderCard(p) {
+      const el = document.createElement('article');
+      el.className = `card slide-in`;
+      el.dataset.uuid = p.uuid;
+      const st = photoStatus(p);
+      const selected = state.selectedUuid === p.uuid;
+      const stackSize = p.cluster_id ? (state.clusters.get(p.cluster_id)?.length || 0) : 0;
+      const stackBadge = stackSize > 1 ? `<button class="stack-pill absolute top-2 left-2 text-[11px] px-2 py-1 rounded-full" data-stack="${esc(p.cluster_id)}" title="Open duplicate stack">${stackSize} shots</button>` : '';
+      const winnerBadge = p.is_stack_winner ? `<span class="winner-star absolute top-2 right-2 text-[11px] px-2 py-1 rounded-full">Winner</span>` : '';
+      const blurBadge = p.is_blurry ? `<span class="badge bg-red-50 text-red-700 border-red-200">blurry</span>` : '';
+      const statusBadge = st !== 'unreviewed' ? `<span class="badge ${st==='keep'?'bg-green-50 text-green-700 border-green-200':st==='maybe'?'bg-amber-50 text-amber-700 border-amber-200':'bg-red-50 text-red-700 border-red-200'}">${st}</span>` : '';
+
+      el.innerHTML = `
+        <div class="group relative rounded-xl overflow-hidden bg-gray-200 border thumb ${selected ? 'selected' : ''} ${st==='keep'?'status-keep':st==='maybe'?'status-maybe':st==='reject'?'status-reject':''}" data-select="${esc(p.uuid)}">
+          <img src="${esc(p.thumb_url)}" alt="${esc(p.filename || '')}" loading="lazy" class="w-full h-auto block bg-gray-200" />
+          ${stackBadge}
+          ${winnerBadge}
+          <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/65 via-black/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
+            <div class="flex gap-1 justify-end">
+              <button class="px-2 py-1 text-xs rounded bg-white/90" data-action="keep" data-uuid="${esc(p.uuid)}">Keep</button>
+              <button class="px-2 py-1 text-xs rounded bg-white/90" data-action="maybe" data-uuid="${esc(p.uuid)}">Maybe</button>
+              <button class="px-2 py-1 text-xs rounded bg-white/90" data-action="reject" data-uuid="${esc(p.uuid)}">Reject</button>
+            </div>
+          </div>
+        </div>
+        <div class="px-1 pt-2">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="text-xs text-gray-500 truncate">${esc((p.taken_at || '').slice(0,10) || 'Unknown date')}</div>
+            <div class="flex gap-1 items-center">${statusBadge}${blurBadge}</div>
+          </div>
+          <div class="flex flex-wrap gap-1 text-[11px] text-gray-600">
+            <span class="badge">Q ${fmtNum(p.quality_score,0)}</span>
+            <span class="badge">S ${fmtNum(p.sharpness,0)}</span>
+            <span class="badge">E ${fmtNum(p.exposure_score,2)}</span>
+            <span class="badge">${esc(p.orientation || '—')}</span>
+          </div>
+        </div>
+      `;
+      return el;
+    }
+
+    function updateCard(uuid) {
+      // Simple approach: rerender grid for correctness (small/medium sets). Keeps stack winner/filters accurate.
+      renderGrid();
+    }
+
+    function renderProgress() {
+      const p = currentProject();
+      const totalKept = [...state.photos.values()].filter(x => photoStatus(x) === 'keep').length;
+      const targetMin = p?.target_min;
+      const targetMax = p?.target_max;
+      const target = p?.target_override || targetMax || targetMin || 0;
+      $('progressLabel').textContent = `${totalKept} / ${target || '—'} kept`;
+      const pct = target ? Math.min(100, (totalKept / target) * 100) : 0;
+      $('progressBar').style.width = pct + '%';
+      $('progressBar').className = 'h-full rounded-full ' + (target && totalKept > target ? 'bg-amber-500' : 'bg-green-600');
+      if (p?.type === 'trip') {
+        const rec = p.recommendation || null;
+        const bits = [];
+        if (targetMin || targetMax) bits.push(`Target ${targetMin ?? '—'}–${targetMax ?? '—'}`);
+        if (p.pacing_preset) bits.push(`Preset: ${p.pacing_preset}`);
+        if (rec?.trip_days) bits.push(`${rec.trip_days} day trip`);
+        if (rec?.unique_stacks) bits.push(`${rec.unique_stacks} unique stacks`);
+        $('targetLabel').textContent = bits.length ? bits.join(' · ') : 'Target: —';
+      } else if (p?.type === 'yearly') {
+        $('targetLabel').textContent = 'Yearly mode: balance trips and in-betweens across the year.';
+      } else {
+        $('targetLabel').textContent = 'Target: —';
+      }
+    }
+
+    function setSpotlight(photo, { analyzing = false } = {}) {
+      if (!photo) return;
+      $('spotlightImg').src = photo.thumb_url;
+      $('spotlightImg').classList.remove('hidden');
+      $('spotlightEmpty').classList.add('hidden');
+      $('spotlightPulse').classList.toggle('hidden', !analyzing);
+      $('mSharpness').textContent = fmtNum(photo.sharpness, 0);
+      $('mExposure').textContent = fmtNum(photo.exposure_score, 2);
+      $('mQuality').textContent = fmtNum(photo.quality_score, 0);
+      $('mOrientation').textContent = photo.orientation || '—';
+      $('mFilename').textContent = photo.filename || photo.uuid;
+      $('mTaken').textContent = fmtDate(photo.taken_at);
+      $('mPlace').textContent = photo.place_name || '—';
+      $('mCluster').textContent = photo.cluster_id || '—';
+      const badges = [];
+      if (photo.is_blurry) badges.push('<span class="badge bg-red-50 text-red-700 border-red-200">Blurry</span>');
+      if (photo.is_stack_winner) badges.push('<span class="badge bg-green-50 text-green-700 border-green-200">Stack winner</span>');
+      if (photo.cluster_id) {
+        const size = (state.clusters.get(photo.cluster_id) || []).length;
+        if (size > 1) badges.push(`<span class="badge bg-blue-50 text-blue-700 border-blue-200">Duplicate stack (${size})</span>`);
+      }
+      if (photo.width && photo.height) {
+        const lowRes = Math.max(photo.width, photo.height) < 1200;
+        badges.push(`<span class="badge ${lowRes ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-700'}">${photo.width}×${photo.height}${lowRes ? ' low-res' : ''}</span>`);
+      }
+      if (photo.source) badges.push(`<span class="badge bg-gray-50 text-gray-700">${esc(photo.source)}</span>`);
+      $('spotlightBadges').innerHTML = badges.join(' ');
+    }
+
+    function updateSpotlightFromSelection() {
+      const p = state.photos.get(state.selectedUuid);
+      if (p) setSpotlight(p, { analyzing: false });
+    }
+
+    // ---------- Triage ----------
+    async function setStatus(uuid, status, { recordHistory = true } = {}) {
+      const p = currentProject();
+      if (!p || !uuid) return;
+      const photo = state.photos.get(uuid);
+      if (!photo) return;
+      const prev = photoStatus(photo);
+      if (prev === status) {
+        // still advance selection on keep/reject/maybe for fast flow
+        if (['keep','reject','maybe'].includes(status)) selectNext();
+        return;
+      }
+      if (recordHistory) state.history.push({ uuid, prev, next: status });
+      photo.status = status;
+      state.photos.set(uuid, photo);
+      // optimistic UI
+      renderGrid();
+      renderProgress();
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.id)}/triage`, {
+          method: 'PATCH',
+          body: JSON.stringify({ uuid, status }),
+        });
+        // refresh yearly balance occasionally/after triage
+        if (p.type === 'yearly') loadBalance().catch(() => {});
+      } catch (err) {
+        console.error(err);
+        // revert on failure
+        photo.status = prev;
+        state.photos.set(uuid, photo);
+        renderGrid();
+        renderProgress();
+        alert('Failed to update status: ' + err.message);
+      }
+    }
+
+    function selectByUuid(uuid) {
+      if (!uuid || !state.photos.has(uuid)) return;
+      state.selectedUuid = uuid;
+      renderGrid();
+      updateSpotlightFromSelection();
+      // ensure visible
+      const card = document.querySelector(`[data-select="${CSS.escape(uuid)}"]`);
+      if (card) card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
+    function selectNext() {
+      const visible = visiblePhotos();
+      if (!visible.length) return;
+      const idx = visible.findIndex(p => p.uuid === state.selectedUuid);
+      const next = visible[Math.min(visible.length - 1, idx + 1)] || visible[visible.length - 1];
+      selectByUuid(next.uuid);
+    }
+
+    function selectPrev() {
+      const visible = visiblePhotos();
+      if (!visible.length) return;
+      const idx = visible.findIndex(p => p.uuid === state.selectedUuid);
+      const prev = visible[Math.max(0, idx - 1)] || visible[0];
+      selectByUuid(prev.uuid);
+    }
+
+    async function undoLast() {
+      const last = state.history.pop();
+      if (!last) { selectPrev(); return; }
+      // undo without pushing new history
+      await setStatus(last.uuid, last.prev, { recordHistory: false });
+      selectByUuid(last.uuid);
+    }
+
+    // ---------- Stack modal ----------
+    function openStackModal(clusterId) {
+      const members = clusterMembers(clusterId);
+      if (!members.length) return;
+      $('stackModalMeta').textContent = `${clusterId} · ${members.length} photos · choose the winner to keep as the stack representative`;
+      const grid = $('stackGrid');
+      grid.innerHTML = '';
+      for (const p of members) {
+        const card = document.createElement('div');
+        card.className = 'border rounded-xl overflow-hidden bg-white';
+        card.innerHTML = `
+          <div class="aspect-[4/5] bg-gray-100">
+            <img src="${esc(p.thumb_url)}" class="w-full h-full object-cover" loading="lazy" />
+          </div>
+          <div class="p-3">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <div class="text-sm font-medium truncate">${esc(p.filename || p.uuid)}</div>
+              ${p.is_stack_winner ? '<span class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Winner</span>' : ''}
+            </div>
+            <div class="text-xs text-gray-600 space-y-1 mb-3">
+              <div>Quality ${fmtNum(p.quality_score, 0)} · Sharpness ${fmtNum(p.sharpness, 0)} · Exposure ${fmtNum(p.exposure_score, 2)}</div>
+              <div>${esc((p.taken_at || '').replace('T',' ').slice(0,19))}</div>
+            </div>
+            <button class="w-full px-3 py-2 rounded-lg text-sm ${p.is_stack_winner ? 'bg-gray-100 text-gray-500' : 'bg-gray-900 text-white hover:bg-black'}" data-set-winner="${esc(p.uuid)}" data-cluster="${esc(clusterId)}" ${p.is_stack_winner ? 'disabled' : ''}>
+              ${p.is_stack_winner ? 'Current winner' : 'Set as winner'}
+            </button>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+      $('stackModal').classList.remove('hidden');
+    }
+
+    function closeStackModal() { $('stackModal').classList.add('hidden'); }
+
+    async function setWinner(clusterId, winnerUuid) {
+      const p = currentProject();
+      if (!p) return;
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.id)}/stack-winner`, {
+          method: 'POST',
+          body: JSON.stringify({ cluster_id: clusterId, winner_uuid: winnerUuid }),
+        });
+        // update local state
+        for (const m of clusterMembers(clusterId)) {
+          m.is_stack_winner = (m.uuid === winnerUuid);
+          state.photos.set(m.uuid, m);
+        }
+        renderGrid();
+        openStackModal(clusterId); // refresh modal
+        updateSpotlightFromSelection();
+      } catch (err) {
+        alert('Failed to set winner: ' + err.message);
+      }
+    }
+    // ---------- Scanning (SSE) ----------
+    function stopScan() {
+      if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
+      }
+      state.scanning = false;
+      $('startScanBtn').disabled = false;
+      const freshBtn = $('freshScanBtn'); if (freshBtn) freshBtn.disabled = false;
+      $('stopScanBtn').disabled = true;
+      $('scanStatus').textContent = 'Scan stopped.';
+      $('spotlightPulse').classList.add('hidden');
+    }
+
+    async function startScan(opts = {}) {
+      const p = currentProject();
+      if (!p) { alert('Select or create a project first.'); return; }
+      const resume = opts.resume !== false; // default: resume
+      stopScan();
+      state.scanning = true;
+      state.scanDone = 0;
+      state.scanTotal = 0;
+      $('startScanBtn').disabled = true;
+      const freshBtn = $('freshScanBtn'); if (freshBtn) freshBtn.disabled = true;
+      $('stopScanBtn').disabled = false;
+      $('scanStatus').textContent = resume ? 'Resuming scan (skipping already scanned photos)...' : 'Starting fresh scan...';
+      $('spotlightPulse').classList.remove('hidden');
+
+      // Load existing photos first so scan merges into them / preserves triage state
+      await loadProjectPhotos();
+
+      const params = new URLSearchParams({
+        project_id: p.id,
+        include_missing_gps: 'true',
+        exclude_home: 'false',
+        travel_buffer_days: p.type === 'trip' ? '1' : '0',
+        resume: resume ? 'true' : 'false',
+      });
+      const es = new EventSource(`/api/scan-stream?${params.toString()}`);
+      state.eventSource = es;
+
+      es.onmessage = (evt) => {
+        let data;
+        try { data = JSON.parse(evt.data); } catch { return; }
+        handleScanEvent(data);
+      };
+      es.onerror = () => {
+        // EventSource will retry automatically; for our use case, stop on error.
+        if (state.scanning) {
+          $('scanStatus').textContent = 'Connection lost (scan may have finished or errored).';
+          stopScan();
+          loadProjects().catch(()=>{});
+        }
+      };
+    }
+
+    function handleScanEvent(data) {
+      const type = data.type;
+      if (type === 'status') {
+        $('scanStatus').textContent = data.message || 'Scanning...';
+        if (data.total != null) { state.scanTotal = data.total; $('scanCount').textContent = `${state.scanDone} / ${state.scanTotal}`; }
+        return;
+      }
+      if (type === 'photo_analyzed') {
+        state.scanDone = data.progress?.done ?? state.scanDone;
+        state.scanTotal = data.progress?.total ?? state.scanTotal;
+        $('scanCount').textContent = `${state.scanDone} / ${state.scanTotal}`;
+        $('scanStatus').textContent = `Analyzing photos... (${state.scanDone}/${state.scanTotal})`;
+
+        ingestPhoto({
+          uuid: data.uuid,
+          filename: data.filename,
+          taken_at: data.taken_at,
+          place_name: data.place_name,
+          thumb_url: data.thumb_url,
+          sharpness: data.sharpness,
+          exposure_score: data.exposure_score,
+          quality_score: data.quality_score,
+          is_blurry: data.is_blurry,
+          orientation: data.orientation,
+          width: data.width,
+          height: data.height,
+          cluster_id: data.cluster_id,
+          is_stack_winner: data.is_stack_winner,
+          status: data.status || 'unreviewed',
+          source: data.source,
+        }, { resort: true });
+
+        // If this photo became winner, mark others in local cluster as non-winners
+        if (data.cluster_id) {
+          for (const member of clusterMembers(data.cluster_id)) {
+            member.is_stack_winner = (member.uuid === (data.is_stack_winner ? data.uuid : clusterMembers(data.cluster_id).find(m=>m.is_stack_winner)?.uuid));
+            // trust the latest event for winner
+          }
+          // ensure only this uuid is winner when event says so
+          if (data.is_stack_winner) {
+            for (const member of clusterMembers(data.cluster_id)) {
+              member.is_stack_winner = member.uuid === data.uuid;
+              state.photos.set(member.uuid, member);
+            }
+          }
+        }
+
+        // Auto-select first photo if none
+        if (!state.selectedUuid) state.selectedUuid = data.uuid;
+        // Keep spotlight on the currently analyzed photo
+        setSpotlight(state.photos.get(data.uuid), { analyzing: true });
+
+        // If recommendation came along, stash on project for display
+        if (data.recommendation) {
+          const p = currentProject();
+          if (p) { p.recommendation = data.recommendation; p.target_min = p.target_min ?? data.recommendation.target_min; p.target_max = p.target_max ?? data.recommendation.target_max; }
+        }
+
+        renderGrid();
+        renderProgress();
+        return;
+      }
+      if (type === 'photo_error') {
+        state.scanDone = data.progress?.done ?? state.scanDone;
+        state.scanTotal = data.progress?.total ?? state.scanTotal;
+        $('scanCount').textContent = `${state.scanDone} / ${state.scanTotal}`;
+        $('scanStatus').textContent = `Skipped ${data.filename || data.uuid}: ${data.message}`;
+        return;
+      }
+      if (type === 'complete') {
+        $('scanStatus').textContent = `Scan complete. ${data.analyzed ?? state.scanDone} photos analyzed.`;
+        if (data.recommendation) {
+          const p = currentProject();
+          if (p) { p.recommendation = data.recommendation; p.target_min = data.recommendation.target_min; p.target_max = data.recommendation.target_max; }
+          renderProjectMeta();
+        }
+        if (data.embedder_error) {
+          $('scanStatus').textContent += ` (Embedding unavailable: ${data.embedder_error})`;
+        }
+        stopScan();
+        loadProjects().catch(()=>{});
+        loadBalance().catch(()=>{});
+        return;
+      }
+      if (type === 'error') {
+        $('scanStatus').textContent = `Error: ${data.message}`;
+        stopScan();
+        return;
+      }
+    }
+    // ---------- Actions ----------
+    async function syncToPhotos() {
+      const p = currentProject();
+      if (!p) return;
+      $('syncBtn').disabled = true;
+      $('scanStatus').textContent = 'Syncing kept photos to Apple Photos album...';
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(p.id)}/sync-photos`, { method: 'POST', body: JSON.stringify({ status: 'keep' }) });
+        $('scanStatus').textContent = `Synced ${res.added_reported ?? res.requested ?? 0} photos to album "${res.album}".`;
+      } catch (err) {
+        alert('Sync failed: ' + err.message);
+        $('scanStatus').textContent = 'Sync failed.';
+      } finally {
+        $('syncBtn').disabled = false;
+      }
+    }
+
+    function renderExportBase(baseDir) {
+      const el = $('exportBaseInfo');
+      if (!el) return;
+      el.textContent = baseDir ? `Export base: ${baseDir} (then <year>/<album_name>)` : 'Export base: default (project/exports)';
+    }
+
+    async function loadExportLocation() {
+      try {
+        const res = await api('/api/export-location');
+        renderExportBase(res.base_dir);
+      } catch (err) { console.error(err); }
+    }
+
+    async function chooseExportBase() {
+      const btn = $('chooseExportBaseBtn');
+      btn.disabled = true;
+      $('scanStatus').textContent = 'Opening Finder to choose export base folder...';
+      try {
+        const res = await api('/api/export-location/pick', { method: 'POST' });
+        renderExportBase(res.base_dir);
+        $('scanStatus').textContent = res.cancelled ? 'Folder picker cancelled.' : `Export base saved: ${res.base_dir}`;
+      } catch (err) {
+        alert('Could not choose folder: ' + err.message);
+        $('scanStatus').textContent = 'Choose folder failed.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function resetExportBase() {
+      try {
+        const res = await api('/api/export-location', { method: 'DELETE' });
+        renderExportBase(res.base_dir);
+        $('scanStatus').textContent = 'Export base reset to default.';
+      } catch (err) {
+        alert('Failed to reset: ' + err.message);
+      }
+    }
+
+    async function exportFolder() {
+      const p = currentProject();
+      if (!p) return;
+      $('exportBtn').disabled = true;
+      $('scanStatus').textContent = 'Exporting kept photos to folder...';
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(p.id)}/export`, { method: 'POST', body: JSON.stringify({ status: 'keep' }) });
+        $('scanStatus').textContent = `Exported ${res.copied}/${res.requested} photos to ${res.dest_dir}`;
+        if (res.missing?.length) $('scanStatus').textContent += ` (${res.missing.length} missing/cloud-only not copied)`;
+      } catch (err) {
+        alert('Export failed: ' + err.message);
+        $('scanStatus').textContent = 'Export failed.';
+      } finally {
+        $('exportBtn').disabled = false;
+      }
+    }
+
+    function populateYearOptions() {
+      const sel = $('pYear');
+      if (!sel) return;
+      const current = new Date().getFullYear();
+      const years = [];
+      for (let y = current + 1; y >= current - 10; y--) years.push(y);
+      sel.innerHTML = years.map(y => `<option value="${y}" ${y===current?'selected':''}>${y}</option>`).join('');
+    }
+
+    function syncProjectFormMode() {
+      const type = $('pType').value;
+      const yearly = type === 'yearly';
+      $('pYearWrap').classList.toggle('hidden', !yearly);
+      $('pStartWrap').classList.toggle('hidden', yearly);
+      $('pEndWrap').classList.toggle('hidden', yearly);
+      const locFields = ['pLat','pLon','pRadius','pPreset'];
+      for (const id of locFields) {
+        const el = $(id);
+        if (el && el.closest('label')) el.closest('label').classList.toggle('hidden', yearly);
+      }
+      const name = $('pName');
+      if (yearly) {
+        const y = $('pYear')?.value || new Date().getFullYear();
+        name.placeholder = `Full Year ${y}`;
+        if (!name.value.trim() || /^Full[ _]Year[ _]\d{4}$/i.test(name.value.trim())) {
+          name.value = `Full_Year_${y}`;
+        }
+      } else {
+        name.placeholder = 'San Francisco (Nov-Dec 2026)';
+        if (/^Full[ _]Year[ _]\d{4}$/i.test(name.value.trim())) name.value = '';
+      }
+    }
+
+    async function saveProject() {
+      const type = $('pType').value;
+      let name = $('pName').value.trim();
+      let start_date = $('pStart').value || null;
+      let end_date = $('pEnd').value || null;
+      if (type === 'yearly') {
+        const year = $('pYear').value || String(new Date().getFullYear());
+        start_date = `${year}-01-01`;
+        end_date = `${year}-12-31`;
+        if (!name) name = `Full_Year_${year}`;
+      }
+      if (!name) { alert('Name is required.'); return; }
+      const payload = {
+        type,
+        name,
+        start_date,
+        end_date,
+        center_lat: $('pLat').value ? Number($('pLat').value) : null,
+        center_lon: $('pLon').value ? Number($('pLon').value) : null,
+        radius_km: $('pRadius').value ? Number($('pRadius').value) : null,
+        pacing_preset: $('pPreset').value || 'balanced',
+      };
+      try {
+        const proj = await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
+        closeProjectModal();
+        await loadProjects();
+        state.currentProjectId = proj.id;
+        renderProjectSelect();
+        renderProjectMeta();
+        await loadProjectPhotos();
+        await loadBalance();
+      } catch (err) {
+        alert('Failed to create project: ' + err.message);
+      }
+    }
+
+    function openProjectModal() {
+      populateYearOptions();
+      syncProjectFormMode();
+      $('projectModal').classList.remove('hidden');
+    }
+    function closeProjectModal() { $('projectModal').classList.add('hidden'); }
+
+    function applyFilter(filter) {
+      state.filter = filter;
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        const active = btn.dataset.filter === filter;
+        btn.className = 'filter-btn px-3 py-1.5 rounded-lg border text-sm ' + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white');
+      });
+      renderGrid();
+    }
+
+    async function setPreset(preset) {
+      const p = currentProject();
+      if (!p) return;
+      p.pacing_preset = preset;
+      updatePresetButtons();
+      try {
+        // Update on server and recompute targets client-side hint (server will recompute on scan/targets endpoint)
+        await api(`/api/projects/${encodeURIComponent(p.id)}/targets`, { method: 'POST', body: JSON.stringify({ pacing_preset: preset }) });
+        // For trip projects, ask backend to recompute by hitting targets with pacing; simpler to resave project via upsert.
+        const rec = computeLocalRecommendation(p);
+        if (rec) {
+          p.recommendation = rec;
+          p.target_min = rec.target_min;
+          p.target_max = rec.target_max;
+          await api(`/api/projects/${encodeURIComponent(p.id)}/targets`, { method: 'POST', body: JSON.stringify({ target_min: rec.target_min, target_max: rec.target_max, pacing_preset: preset }) });
+        }
+        renderProjectMeta();
+        renderProgress();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function computeLocalRecommendation(p) {
+      if (!p || p.type !== 'trip' || !p.start_date || !p.end_date) return null;
+      const start = new Date(p.start_date + 'T00:00:00');
+      const end = new Date(p.end_date + 'T00:00:00');
+      const days = Math.max(1, Math.round((end - start) / 86400000) + 1);
+      const rates = { highlight: 3.5, balanced: 7.0, deep_dive: 11.0 };
+      const rate = rates[p.pacing_preset] || 7.0;
+      const uniqueStacks = new Set([...state.photos.values()].filter(x => x.is_stack_winner && x.cluster_id).map(x => x.cluster_id)).size || [...state.photos.values()].length;
+      let suggested = Math.round(Math.min(days * rate, Math.max(uniqueStacks * 0.45, 10)));
+      if (uniqueStacks > 0) suggested = Math.min(suggested, uniqueStacks);
+      if (uniqueStacks < 10) suggested = uniqueStacks;
+      let targetMin = Math.round(suggested * 0.85);
+      let targetMax = Math.max(targetMin + (suggested >= 10 ? 4 : 2), Math.round(suggested * 1.15));
+      if (uniqueStacks > 0) { targetMax = Math.min(targetMax, uniqueStacks); targetMin = Math.min(targetMin, targetMax); }
+      return { suggested, target_min: targetMin, target_max: targetMax, trip_days: days, unique_stacks: uniqueStacks, preset_rate: rate };
+    }
+
+    // ---------- Event wiring ----------
+    document.addEventListener('click', async (e) => {
+      const actionBtn = e.target.closest('[data-action]');
+      if (actionBtn) {
+        const uuid = actionBtn.dataset.uuid;
+        const action = actionBtn.dataset.action;
+        if (uuid && action) {
+          selectByUuid(uuid);
+          await setStatus(uuid, action);
+          if (action === 'keep' || action === 'reject' || action === 'maybe') selectNext();
+        }
+        return;
+      }
+      const stackBtn = e.target.closest('[data-stack]');
+      if (stackBtn) {
+        e.preventDefault(); e.stopPropagation();
+        openStackModal(stackBtn.dataset.stack);
+        return;
+      }
+      const winnerBtn = e.target.closest('[data-set-winner]');
+      if (winnerBtn) {
+        await setWinner(winnerBtn.dataset.cluster, winnerBtn.dataset.setWinner);
+        return;
+      }
+      const selectEl = e.target.closest('[data-select]');
+      if (selectEl) {
+        selectByUuid(selectEl.dataset.select);
+        return;
+      }
+    });
+
+    document.addEventListener('keydown', async (e) => {
+      if (e.target.closest('input, textarea, select')) return;
+      if ($('projectModal') && !$('projectModal').classList.contains('hidden')) return;
+      if ($('stackModal') && !$('stackModal').classList.contains('hidden')) {
+        if (e.key === 'Escape') closeStackModal();
+        return;
+      }
+      const p = currentProject();
+      if (!p) return;
+      if (e.key === 'ArrowRight') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'keep'); selectNext(); } }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'reject'); selectNext(); } }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'maybe'); selectNext(); } }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); await undoLast(); }
+      else if (e.key === 'Escape') { stopScan(); }
+    });
+
+    $('refreshProjectsBtn').addEventListener('click', () => loadProjects().catch(err => alert(err.message)));
+    $('newProjectBtn').addEventListener('click', openProjectModal);
+    $('closeProjectModal').addEventListener('click', closeProjectModal);
+    $('cancelProjectModal').addEventListener('click', closeProjectModal);
+    $('saveProjectBtn').addEventListener('click', saveProject);
+    $('pType').addEventListener('change', syncProjectFormMode);
+    const pYear = $('pYear'); if (pYear) pYear.addEventListener('change', syncProjectFormMode);
+    $('projectSelect').addEventListener('change', async (e) => {
+      state.currentProjectId = e.target.value || null;
+      renderProjectMeta();
+      await loadProjectPhotos();
+      await loadBalance();
+    });
+    loadExportLocation().catch(()=>{});
+    $('chooseExportBaseBtn').addEventListener('click', chooseExportBase);
+    $('resetExportBaseBtn').addEventListener('click', resetExportBase);
+    $('startScanBtn').addEventListener('click', () => startScan({ resume: true }).catch(err => { alert(err.message); stopScan(); }));
+    const freshBtn = $('freshScanBtn');
+    if (freshBtn) freshBtn.addEventListener('click', () => startScan({ resume: false }).catch(err => { alert(err.message); stopScan(); }));
+    $('stopScanBtn').addEventListener('click', stopScan);
+    $('syncBtn').addEventListener('click', syncToPhotos);
+    $('exportBtn').addEventListener('click', exportFolder);
+    $('closeStackModal').addEventListener('click', closeStackModal);
+    $('stackModal').addEventListener('click', (e) => { if (e.target === $('stackModal')) closeStackModal(); });
+    $('projectModal').addEventListener('click', (e) => { if (e.target === $('projectModal')) closeProjectModal(); });
+    document.querySelectorAll('.filter-btn').forEach(btn => btn.addEventListener('click', () => applyFilter(btn.dataset.filter)));
+    document.querySelectorAll('.preset-btn').forEach(btn => btn.addEventListener('click', () => setPreset(btn.dataset.preset)));
+
+    // ---------- Init ----------
+    loadProjects().catch(err => {
+      console.error(err);
+      $('scanStatus').textContent = 'Failed to load projects: ' + err.message;
+    });
+  </script>
+</body>
+</html>

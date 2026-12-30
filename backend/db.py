@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+APP_DIR = Path.home() / ".photo_curator"
+DB_PATH = APP_DIR / "cache.sqlite"
+THUMB_DIR = APP_DIR / "thumbnails"
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def ensure_app_dirs() -> None:
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def get_conn() -> sqlite3.Connection:
+    ensure_app_dirs()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def db_session() -> Iterator[sqlite3.Connection]:
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with db_session() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS photos (
+                uuid            TEXT PRIMARY KEY,
+                filename        TEXT NOT NULL,
+                taken_at        TEXT,
+                lat             REAL,
+                lon             REAL,
+                place_name      TEXT,
+                width           INTEGER,
+                height          INTEGER,
+                orientation     TEXT,
+                sharpness       REAL,
+                exposure_score  REAL,
+                quality_score   REAL,
+                is_blurry       INTEGER DEFAULT 0,
+                embedding       BLOB,
+                cluster_id      TEXT,
+                thumb_path      TEXT,
+                analyzed_at     TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS projects (
+                id              TEXT PRIMARY KEY,
+                type            TEXT NOT NULL,
+                name            TEXT NOT NULL,
+                start_date      TEXT,
+                end_date        TEXT,
+                center_lat      REAL,
+                center_lon      REAL,
+                radius_km       REAL,
+                pacing_preset   TEXT DEFAULT 'balanced',
+                target_min      INTEGER,
+                target_max      INTEGER,
+                target_override INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS project_photos (
+                project_id      TEXT NOT NULL,
+                photo_uuid      TEXT NOT NULL,
+                status          TEXT NOT NULL,
+                is_stack_winner INTEGER DEFAULT 0,
+                source          TEXT,
+                updated_at      TEXT,
+                PRIMARY KEY (project_id, photo_uuid),
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                FOREIGN KEY (photo_uuid) REFERENCES photos(uuid) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key             TEXT PRIMARY KEY,
+                value           TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at);
+            CREATE INDEX IF NOT EXISTS idx_photos_cluster_id ON photos(cluster_id);
+            CREATE INDEX IF NOT EXISTS idx_project_photos_project ON project_photos(project_id);
+            CREATE INDEX IF NOT EXISTS idx_project_photos_status ON project_photos(project_id, status);
+            """
+        )
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {k: row[k] for k in row.keys()}
+
+
+def upsert_project(data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now()
+    fields = {
+        "id": data["id"],
+        "type": data["type"],
+        "name": data["name"],
+        "start_date": data.get("start_date"),
+        "end_date": data.get("end_date"),
+        "center_lat": data.get("center_lat"),
+        "center_lon": data.get("center_lon"),
+        "radius_km": data.get("radius_km"),
+        "pacing_preset": data.get("pacing_preset", "balanced"),
+        "target_min": data.get("target_min"),
+        "target_max": data.get("target_max"),
+        "target_override": data.get("target_override"),
+    }
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO projects (id, type, name, start_date, end_date, center_lat, center_lon, radius_km,
+                                  pacing_preset, target_min, target_max, target_override)
+            VALUES (:id, :type, :name, :start_date, :end_date, :center_lat, :center_lon, :radius_km,
+                    :pacing_preset, :target_min, :target_max, :target_override)
+            ON CONFLICT(id) DO UPDATE SET
+                type=excluded.type,
+                name=excluded.name,
+                start_date=excluded.start_date,
+                end_date=excluded.end_date,
+                center_lat=excluded.center_lat,
+                center_lon=excluded.center_lon,
+                radius_km=excluded.radius_km,
+                pacing_preset=excluded.pacing_preset,
+                target_min=excluded.target_min,
+                target_max=excluded.target_max,
+                target_override=excluded.target_override
+            """,
+            fields,
+        )
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (fields["id"],)).fetchone()
+    return row_to_dict(row)  # type: ignore[return-value]
+
+
+def list_projects() -> list[dict[str, Any]]:
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM projects ORDER BY start_date DESC, name ASC").fetchall()
+        projects = [row_to_dict(r) for r in rows]
+        for p in projects:
+            pid = p["id"]
+            counts = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status='keep' THEN 1 ELSE 0 END) AS keep_count,
+                    SUM(CASE WHEN status='maybe' THEN 1 ELSE 0 END) AS maybe_count,
+                    SUM(CASE WHEN status='reject' THEN 1 ELSE 0 END) AS reject_count,
+                    COUNT(*) AS total_count
+                FROM project_photos WHERE project_id = ?
+                """,
+                (pid,),
+            ).fetchone()
+            p["progress"] = row_to_dict(counts)
+        return projects  # type: ignore[return-value]
+
+
+def get_project(project_id: str) -> dict[str, Any] | None:
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return row_to_dict(row)
+
+
+def upsert_photo(photo: dict[str, Any]) -> None:
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO photos (
+                uuid, filename, taken_at, lat, lon, place_name, width, height, orientation,
+                sharpness, exposure_score, quality_score, is_blurry, embedding, cluster_id, thumb_path, analyzed_at
+            ) VALUES (
+                :uuid, :filename, :taken_at, :lat, :lon, :place_name, :width, :height, :orientation,
+                :sharpness, :exposure_score, :quality_score, :is_blurry, :embedding, :cluster_id, :thumb_path, :analyzed_at
+            )
+            ON CONFLICT(uuid) DO UPDATE SET
+                filename=excluded.filename,
+                taken_at=excluded.taken_at,
+                lat=excluded.lat,
+                lon=excluded.lon,
+                place_name=excluded.place_name,
+                width=excluded.width,
+                height=excluded.height,
+                orientation=excluded.orientation,
+                sharpness=COALESCE(excluded.sharpness, photos.sharpness),
+                exposure_score=COALESCE(excluded.exposure_score, photos.exposure_score),
+                quality_score=COALESCE(excluded.quality_score, photos.quality_score),
+                is_blurry=COALESCE(excluded.is_blurry, photos.is_blurry),
+                embedding=COALESCE(excluded.embedding, photos.embedding),
+                cluster_id=COALESCE(excluded.cluster_id, photos.cluster_id),
+                thumb_path=COALESCE(excluded.thumb_path, photos.thumb_path),
+                analyzed_at=COALESCE(excluded.analyzed_at, photos.analyzed_at)
+            """,
+            {
+                "uuid": photo["uuid"],
+                "filename": photo.get("filename"),
+                "taken_at": photo.get("taken_at"),
+                "lat": photo.get("lat"),
+                "lon": photo.get("lon"),
+                "place_name": photo.get("place_name"),
+                "width": photo.get("width"),
+                "height": photo.get("height"),
+                "orientation": photo.get("orientation"),
+                "sharpness": photo.get("sharpness"),
+                "exposure_score": photo.get("exposure_score"),
+                "quality_score": photo.get("quality_score"),
+                "is_blurry": 1 if photo.get("is_blurry") else 0 if photo.get("is_blurry") is not None else None,
+                "embedding": photo.get("embedding"),
+                "cluster_id": photo.get("cluster_id"),
+                "thumb_path": photo.get("thumb_path"),
+                "analyzed_at": photo.get("analyzed_at"),
+            },
+        )
+
+
+def get_photo(uuid: str) -> dict[str, Any] | None:
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM photos WHERE uuid = ?", (uuid,)).fetchone()
+        return row_to_dict(row)
+
+
+def get_photos_by_uuids(uuids: list[str]) -> dict[str, dict[str, Any]]:
+    if not uuids:
+        return {}
+    placeholders = ",".join("?" for _ in uuids)
+    with db_session() as conn:
+        rows = conn.execute(f"SELECT * FROM photos WHERE uuid IN ({placeholders})", uuids).fetchall()
+        return {r["uuid"]: row_to_dict(r) for r in rows}  # type: ignore[return-value]
+
+
+def assign_project_photo(project_id: str, photo_uuid: str, *, status: str = "unreviewed", source: str | None = None, is_stack_winner: int = 0) -> None:
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO project_photos (project_id, photo_uuid, status, is_stack_winner, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, photo_uuid) DO UPDATE SET
+                source=COALESCE(excluded.source, project_photos.source),
+                is_stack_winner=CASE WHEN excluded.is_stack_winner IS NULL THEN project_photos.is_stack_winner ELSE excluded.is_stack_winner END,
+                updated_at=excluded.updated_at
+            """,
+            (project_id, photo_uuid, status, is_stack_winner, source, utc_now()),
+        )
+
+
+def set_project_photo_status(project_id: str, photo_uuid: str, status: str) -> dict[str, Any] | None:
+    with db_session() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM project_photos WHERE project_id=? AND photo_uuid=?", (project_id, photo_uuid)
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO project_photos (project_id, photo_uuid, status, updated_at) VALUES (?, ?, ?, ?)",
+                (project_id, photo_uuid, status, utc_now()),
+            )
+        else:
+            conn.execute(
+                "UPDATE project_photos SET status=?, updated_at=? WHERE project_id=? AND photo_uuid=?",
+                (status, utc_now(), project_id, photo_uuid),
+            )
+        row = conn.execute(
+            "SELECT * FROM project_photos WHERE project_id=? AND photo_uuid=?",
+            (project_id, photo_uuid),
+        ).fetchone()
+        return row_to_dict(row)
+
+
+def set_stack_winner(project_id: str, cluster_id: str, winner_uuid: str) -> None:
+    with db_session() as conn:
+        conn.execute(
+            """
+            UPDATE project_photos
+            SET is_stack_winner = CASE WHEN photo_uuid = ? THEN 1 ELSE 0 END,
+                updated_at = ?
+            WHERE project_id = ? AND photo_uuid IN (
+                SELECT uuid FROM photos WHERE cluster_id = ?
+            )
+            """,
+            (winner_uuid, utc_now(), project_id, cluster_id),
+        )
+
+
+def list_project_photos(project_id: str, status: str | None = None) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        if status:
+            rows = conn.execute(
+                """
+                SELECT pp.*, p.filename, p.taken_at, p.place_name, p.width, p.height, p.orientation,
+                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
+                FROM project_photos pp
+                JOIN photos p ON p.uuid = pp.photo_uuid
+                WHERE pp.project_id = ? AND pp.status = ?
+                ORDER BY p.taken_at ASC
+                """,
+                (project_id, status),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT pp.*, p.filename, p.taken_at, p.place_name, p.width, p.height, p.orientation,
+                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
+                FROM project_photos pp
+                JOIN photos p ON p.uuid = pp.photo_uuid
+                WHERE pp.project_id = ?
+                ORDER BY p.taken_at ASC
+                """,
+                (project_id,),
+            ).fetchall()
+        return [row_to_dict(r) for r in rows]  # type: ignore[return-value]
+
+
+def get_project_photo_uuids(project_id: str, status: str | None = None) -> list[str]:
+    rows = list_project_photos(project_id, status=status)
+    return [r["photo_uuid"] for r in rows]
+
+
+def update_project_targets(project_id: str, target_min: int | None, target_max: int | None) -> None:
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE projects SET target_min=?, target_max=? WHERE id=?",
+            (target_min, target_max, project_id),
+        )
+
+
+def get_setting(key: str) -> str | None:
+    with db_session() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+
+def set_setting(key: str, value: str | None) -> None:
+    with db_session() as conn:
+        if value is None:
+            conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )

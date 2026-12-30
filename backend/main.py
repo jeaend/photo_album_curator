@@ -1,0 +1,769 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import queue
+import subprocess
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Generator
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+
+from .analyzer import ClipEmbedder, analyze_photo_file, assign_clusters, cosine_similarity, _parse_iso
+from .db import (
+    THUMB_DIR,
+    assign_project_photo,
+    ensure_app_dirs,
+    get_conn,
+    get_photo,
+    get_project,
+    get_project_photo_uuids,
+    init_db,
+    list_project_photos,
+    list_projects,
+    row_to_dict,
+    get_setting,
+    set_setting,
+    set_project_photo_status,
+    set_stack_winner,
+    update_project_targets,
+    upsert_photo,
+    upsert_project,
+    utc_now,
+)
+from .photos_reader import ScopeConfig, ensure_thumb_path, export_thumbnail, query_photos
+from .photos_sync import export_photos_to_folder, sync_album
+from .recommender import recommend_print_target, trip_days, yearly_balance_summary
+
+app = FastAPI(title="Photo Curator", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000", "null"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+EXPORTS_DIR = Path(__file__).resolve().parent.parent / "exports"
+
+# Lazy global embedder (loaded on first scan that needs it)
+_embedder: ClipEmbedder | None = None
+_embedder_lock = threading.Lock()
+
+
+def get_embedder() -> ClipEmbedder:
+    global _embedder
+    with _embedder_lock:
+        if _embedder is None:
+            _embedder = ClipEmbedder()
+        return _embedder
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    ensure_app_dirs()
+    init_db()
+
+
+def _json_dumps(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _sse(event: dict[str, Any]) -> str:
+    return f"data: {_json_dumps(event)}\n\n"
+
+
+def _slugify_name(name: str) -> str:
+    """Slugify a display name while preserving hyphens (used for album/folder names)."""
+    out = []
+    for ch in name.strip():
+        if ch.isalnum() or ch == "-":
+            out.append(ch)
+        elif ch in (" ", "_", "."):
+            out.append("_")
+    slug = "".join(out).strip("_")
+    while "__" in slug:
+        slug = slug.replace("__", "_")
+    return slug[:80] or "Trip"
+
+
+def _slugify(name: str) -> str:
+    # Back-compat alias; prefer _slugify_name for user-facing names.
+    return _slugify_name(name)
+
+
+def _project_year(project: dict[str, Any]) -> str:
+    start = project.get("start_date") or ""
+    end = project.get("end_date") or ""
+    for candidate in (start, end):
+        if candidate and len(candidate) >= 4 and candidate[:4].isdigit():
+            return candidate[:4]
+    pid = project.get("id", "")
+    for token in pid.replace("-", ":").split(":"):
+        if len(token) == 4 and token.isdigit():
+            return token
+    return str(datetime.now().year)
+
+
+def _project_album_name(project: dict[str, Any]) -> str:
+    """Canonical name used for Photos album, export folder, and project display."""
+    ptype = project.get("type")
+    start = (project.get("start_date") or "")[:10]
+    end = (project.get("end_date") or "")[:10]
+    if ptype == "yearly":
+        year = start[:4] or end[:4] or _project_year(project)
+        return f"Full_Year_{year}"
+
+    name = project.get("name") or project.get("id") or "Trip"
+    display = name
+    # Strip legacy prefixes like "Book - Trip: ..."
+    for prefix in ("Book - Trip:", "Book -", "Trip:"):
+        if display.lower().startswith(prefix.lower()):
+            display = display[len(prefix):].strip()
+    if ":" in display and display.lower().startswith("book"):
+        display = display.split(":", 1)[1].strip()
+    # If the stored name already looks like our canonical pattern, keep it.
+    slug = _slugify_name(display)
+    if not slug:
+        slug = "Trip"
+    # Avoid duplicating dates if already present.
+    has_dates = bool(start and end and start in slug and end in slug)
+    if has_dates:
+        return slug
+    parts = [slug]
+    if start and end:
+        parts.extend([start, end])
+    elif start:
+        parts.append(start)
+    return "_".join(parts)
+
+
+def _project_export_dir(project: dict[str, Any]) -> Path:
+    """Build export dir as: <base>/<year>/<album_name>/ (base defaults to project exports/)."""
+    base = Path(get_setting("export_base_dir") or EXPORTS_DIR).expanduser()
+    year = _project_year(project)
+    album = _project_album_name(project)
+    return base / year / album
+
+
+def _trip_date_ranges_for_year(year: str, *, exclude_project_id: str | None = None) -> list[tuple[str, str]]:
+    """Return trip project date ranges overlapping the given year (used to exclude from yearly scan)."""
+    ranges: list[tuple[str, str]] = []
+    for p in list_projects():
+        if p.get("type") != "trip":
+            continue
+        if exclude_project_id and p.get("id") == exclude_project_id:
+            continue
+        start = (p.get("start_date") or "")[:10]
+        end = (p.get("end_date") or "")[:10]
+        if not start or not end:
+            continue
+        if start[:4] != year and end[:4] != year:
+            # keep simple overlap case where trip crosses year boundary
+            if not (start[:4] <= year <= end[:4]):
+                continue
+        # clamp to requested year
+        y_start = f"{year}-01-01"
+        y_end = f"{year}-12-31"
+        s = max(start, y_start)
+        e = min(end, y_end)
+        if s <= e:
+            ranges.append((s, e))
+    return ranges
+
+
+def _parse_scope_from_project(project: dict[str, Any], body: dict[str, Any] | None = None) -> ScopeConfig:
+    body = body or {}
+    exclude_date_ranges = None
+    if project.get("type") == "yearly":
+        year = _project_year(project)
+        exclude_date_ranges = _trip_date_ranges_for_year(year, exclude_project_id=project.get("id"))
+    return ScopeConfig(
+        start_date=project.get("start_date"),
+        end_date=project.get("end_date"),
+        center_lat=project.get("center_lat"),
+        center_lon=project.get("center_lon"),
+        radius_km=project.get("radius_km"),
+        home_lat=body.get("home_lat"),
+        home_lon=body.get("home_lon"),
+        home_radius_km=body.get("home_radius_km"),
+        exclude_home=bool(body.get("exclude_home", False)),
+        include_missing_gps=bool(body.get("include_missing_gps", True)),
+        travel_buffer_days=int(body.get("travel_buffer_days", project.get("type") == "trip" and 1 or 0)),
+        exclude_date_ranges=exclude_date_ranges,
+    )
+
+
+def _photo_payload(photo: dict[str, Any], project_id: str, *, progress_done: int, progress_total: int, replaces_winner_uuid: str | None = None) -> dict[str, Any]:
+    return {
+        "type": "photo_analyzed",
+        "uuid": photo["uuid"],
+        "filename": photo.get("filename"),
+        "taken_at": photo.get("taken_at"),
+        "place_name": photo.get("place_name"),
+        "thumb_url": f"/api/photos/{photo['uuid']}/thumb",
+        "sharpness": photo.get("sharpness"),
+        "exposure_score": photo.get("exposure_score"),
+        "quality_score": photo.get("quality_score"),
+        "is_blurry": bool(photo.get("is_blurry")),
+        "orientation": photo.get("orientation"),
+        "width": photo.get("width"),
+        "height": photo.get("height"),
+        "cluster_id": photo.get("cluster_id"),
+        "is_stack_winner": bool(photo.get("is_stack_winner")),
+        "replaces_winner_uuid": replaces_winner_uuid,
+        "status": photo.get("status", "unreviewed"),
+        "source": photo.get("source"),
+        "progress": {"done": progress_done, "total": progress_total},
+    }
+
+
+def _load_embedding_for_photo(photo_row: dict[str, Any] | None) -> Any:
+    if not photo_row:
+        return None
+    blob = photo_row.get("embedding")
+    if not blob:
+        return None
+    try:
+        import numpy as np
+
+        return np.frombuffer(blob, dtype=np.float32)
+    except Exception:
+        return None
+
+
+def _cluster_incremental(
+    photo: dict[str, Any],
+    clusters: list[dict[str, Any]],
+    *,
+    similarity_threshold: float = 0.88,
+    time_window_seconds: int = 120,
+) -> str | None:
+    """Assign photo to an existing in-memory cluster or create one. Updates photo in place."""
+
+    emb = photo.get("embedding_vec")
+    ts = _parse_iso(photo.get("taken_at"))
+    if emb is not None and ts is not None:
+        for cluster in clusters:
+            rep_emb = cluster.get("rep_embedding")
+            rep_time = cluster.get("rep_time")
+            if rep_emb is None or rep_time is None:
+                continue
+            dt = abs((ts - rep_time).total_seconds())
+            if dt > time_window_seconds:
+                continue
+            sim = cosine_similarity(emb, rep_emb)
+            if sim >= similarity_threshold:
+                photo["cluster_id"] = cluster["id"]
+                cluster["members"].append(photo)
+                # Winner is highest quality_score
+                winner = max(cluster["members"], key=lambda p: (p.get("quality_score") or 0.0, p.get("sharpness") or 0.0))
+                prev_winner = cluster.get("winner_uuid")
+                cluster["winner_uuid"] = winner["uuid"]
+                for m in cluster["members"]:
+                    m["is_stack_winner"] = 1 if m["uuid"] == winner["uuid"] else 0
+                photo["_replaces_winner_uuid"] = prev_winner if prev_winner != winner["uuid"] else None
+                return photo["_replaces_winner_uuid"]
+    # New cluster
+    cid = f"stk_{uuid.uuid4().hex[:10]}"
+    photo["cluster_id"] = cid
+    photo["is_stack_winner"] = 1
+    clusters.append({
+        "id": cid,
+        "members": [photo],
+        "rep_embedding": emb,
+        "rep_time": ts,
+        "winner_uuid": photo["uuid"],
+    })
+    photo["_replaces_winner_uuid"] = None
+    return None
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    index_path = FRONTEND_DIR / "index.html"
+    if not index_path.exists():
+        return HTMLResponse("<h1>Frontend not found</h1><p>Expected frontend/index.html</p>", status_code=500)
+    return HTMLResponse(index_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/projects")
+def api_list_projects() -> list[dict[str, Any]]:
+    return list_projects()
+
+
+@app.post("/api/projects")
+def api_upsert_project(payload: dict[str, Any]) -> dict[str, Any]:
+    if not payload.get("type") or not payload.get("name"):
+        raise HTTPException(status_code=400, detail="type and name are required")
+    ptype = payload["type"]
+    if ptype not in ("trip", "yearly"):
+        raise HTTPException(status_code=400, detail="type must be 'trip' or 'yearly'")
+
+    # Generate ID if missing
+    if not payload.get("id"):
+        if ptype == "trip":
+            start = (payload.get("start_date") or "")[:10]
+            slug = _slugify(payload.get("name", "trip"))[:40]
+            payload["id"] = f"trip:{start}:{slug}:{uuid.uuid4().hex[:6]}"
+        else:
+            year = (payload.get("start_date") or "")[:4] or str(datetime.now().year)
+            payload["id"] = f"yearly:{year}"
+
+    # Normalize name to canonical album/export naming pattern.
+    # Trip:   <Trip_Name>_YYYY-MM-DD_YYYY-MM-DD
+    # Yearly: Full_Year_YYYY
+    payload["name"] = _project_album_name(payload)
+
+    # Compute suggested targets for trips if dates provided
+    if ptype == "trip" and payload.get("start_date") and payload.get("end_date"):
+        # unique_stacks unknown at creation; use day-based estimate only.
+        days = trip_days(payload.get("start_date"), payload.get("end_date"))
+        preset = payload.get("pacing_preset", "balanced")
+        # rough initial estimate assuming ~60% unique stacks per photo-day * 10? keep conservative
+        est_unique = max(10, days * 12)
+        rec = recommend_print_target(
+            start_date=payload.get("start_date"),
+            end_date=payload.get("end_date"),
+            unique_stacks=est_unique,
+            pacing_preset=preset,
+        )
+        payload.setdefault("target_min", rec["target_min"])
+        payload.setdefault("target_max", rec["target_max"])
+
+    project = upsert_project(payload)
+    return project
+
+
+@app.get("/api/projects/{project_id}")
+def api_get_project(project_id: str) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    # attach counts
+    projects = [p for p in list_projects() if p["id"] == project_id]
+    return projects[0] if projects else project
+
+
+@app.get("/api/projects/{project_id}/photos")
+def api_get_project_photos(project_id: str, status: str | None = None) -> list[dict[str, Any]]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rows = list_project_photos(project_id, status=status)
+    # normalize for frontend
+    out = []
+    for r in rows:
+        out.append({
+            "uuid": r["photo_uuid"],
+            "filename": r.get("filename"),
+            "taken_at": r.get("taken_at"),
+            "place_name": r.get("place_name"),
+            "thumb_url": f"/api/photos/{r['photo_uuid']}/thumb",
+            "sharpness": r.get("sharpness"),
+            "exposure_score": r.get("exposure_score"),
+            "quality_score": r.get("quality_score"),
+            "is_blurry": bool(r.get("is_blurry")),
+            "orientation": r.get("orientation"),
+            "width": r.get("width"),
+            "height": r.get("height"),
+            "cluster_id": r.get("cluster_id"),
+            "is_stack_winner": bool(r.get("is_stack_winner")),
+            "status": r.get("status"),
+            "source": r.get("source"),
+        })
+    return out
+
+
+@app.get("/api/projects/{project_id}/balance")
+def api_project_balance(project_id: str) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rows = list_project_photos(project_id)
+    return yearly_balance_summary(rows)
+
+
+@app.patch("/api/projects/{project_id}/triage")
+def api_triage(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    photo_uuid = payload.get("uuid") or payload.get("photo_uuid")
+    status = payload.get("status")
+    if not photo_uuid or not status:
+        raise HTTPException(status_code=400, detail="uuid and status are required")
+    if status not in ("keep", "maybe", "reject", "unreviewed"):
+        raise HTTPException(status_code=400, detail="invalid status")
+    row = set_project_photo_status(project_id, photo_uuid, status)
+    return {"ok": True, "project_id": project_id, "photo_uuid": photo_uuid, "status": status, "row": row}
+
+
+@app.post("/api/projects/{project_id}/stack-winner")
+def api_stack_winner(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    cluster_id = payload.get("cluster_id")
+    winner_uuid = payload.get("winner_uuid") or payload.get("uuid")
+    if not cluster_id or not winner_uuid:
+        raise HTTPException(status_code=400, detail="cluster_id and winner_uuid are required")
+    set_stack_winner(project_id, cluster_id, winner_uuid)
+    return {"ok": True, "project_id": project_id, "cluster_id": cluster_id, "winner_uuid": winner_uuid}
+
+
+@app.post("/api/projects/{project_id}/targets")
+def api_update_targets(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    target_min = payload.get("target_min")
+    target_max = payload.get("target_max")
+    pacing = payload.get("pacing_preset")
+    if pacing:
+        # update pacing preset too
+        project["pacing_preset"] = pacing
+        upsert_project(project)
+    if target_min is not None or target_max is not None:
+        update_project_targets(project_id, target_min, target_max)
+    return {"ok": True, "project": get_project(project_id)}
+
+
+@app.post("/api/projects/{project_id}/sync-photos")
+def api_sync_photos(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    payload = payload or {}
+    status_filter = payload.get("status", "keep")
+    uuids = get_project_photo_uuids(project_id, status=status_filter)
+    album_name = payload.get("album_name") or _project_album_name(project)
+    folder_name = payload.get("folder_name") or _project_year(project)
+    result = sync_album(album_name, uuids, folder_name=folder_name)
+    result["project_id"] = project_id
+    result["status_filter"] = status_filter
+    return result
+
+
+@app.post("/api/projects/{project_id}/export")
+def api_export(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    payload = payload or {}
+    status_filter = payload.get("status", "keep")
+    uuids = get_project_photo_uuids(project_id, status=status_filter)
+    dest_dir = payload.get("dest_dir")
+    if not dest_dir:
+        dest_dir = str(_project_export_dir(project))
+    result = export_photos_to_folder(uuids, dest_dir)
+    result["project_id"] = project_id
+    result["status_filter"] = status_filter
+    result["album_name"] = _project_album_name(project)
+    result["folder_structure"] = "exports/<year>/<album_name>/ (same name as Photos album)"
+    return result
+
+
+@app.get("/api/photos/{photo_uuid}/thumb")
+def api_photo_thumb(photo_uuid: str) -> FileResponse:
+    thumb = ensure_thumb_path(photo_uuid)
+    if not thumb.exists():
+        # Try to generate on demand
+        path = export_thumbnail(photo_uuid)
+        if not path or not Path(path).exists():
+            raise HTTPException(status_code=404, detail="Thumbnail not available")
+        thumb = Path(path)
+    return FileResponse(str(thumb), media_type="image/jpeg")
+
+
+@app.get("/api/scan-stream")
+def api_scan_stream(
+    project_id: str = Query(...),
+    include_missing_gps: bool = Query(True),
+    exclude_home: bool = Query(False),
+    travel_buffer_days: int = Query(1),
+    home_lat: float | None = Query(None),
+    home_lon: float | None = Query(None),
+    home_radius_km: float | None = Query(None),
+    resume: bool = Query(True),
+):
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    scope = _parse_scope_from_project(project, {
+        "include_missing_gps": include_missing_gps,
+        "exclude_home": exclude_home,
+        "travel_buffer_days": travel_buffer_days,
+        "home_lat": home_lat,
+        "home_lon": home_lon,
+        "home_radius_km": home_radius_km,
+    })
+
+    def generate() -> Generator[str, None, None]:
+        try:
+            yield _sse({"type": "status", "message": "Querying Apple Photos library...", "project_id": project_id})
+            candidates = query_photos(scope)
+            total = len(candidates)
+            if project.get("type") == "yearly" and scope.exclude_date_ranges:
+                yield _sse({"type": "status", "message": f"Found {total} photos in scope (excluding {len(scope.exclude_date_ranges)} trip date range(s))", "total": total})
+            else:
+                yield _sse({"type": "status", "message": f"Found {total} photos in scope", "total": total})
+
+            # Preload existing analyzed rows for caching.
+            conn = get_conn()
+            try:
+                existing_rows = conn.execute("SELECT * FROM photos").fetchall()
+                existing = {r["uuid"]: dict(r) for r in existing_rows}
+                pp_rows = conn.execute(
+                    "SELECT photo_uuid, status, is_stack_winner, source FROM project_photos WHERE project_id = ?",
+                    (project_id,),
+                ).fetchall()
+                existing_project_photos = {r["photo_uuid"]: dict(r) for r in pp_rows}
+            finally:
+                conn.close()
+
+            clusters: list[dict[str, Any]] = []
+            clusters_by_id: dict[str, dict[str, Any]] = {}
+
+            def _seed_cluster_from_row(row: dict[str, Any], pp: dict[str, Any] | None = None) -> None:
+                cid = row.get("cluster_id")
+                if not cid or cid in clusters_by_id:
+                    # still count winner if known
+                    if cid and pp and pp.get("is_stack_winner"):
+                        clusters_by_id.setdefault(cid, {"id": cid, "members": [], "rep_embedding": None, "rep_time": None, "winner_uuid": row.get("uuid")})
+                    return
+                emb = _load_embedding_for_photo(row)
+                ts = _parse_iso(row.get("taken_at"))
+                cluster = {
+                    "id": cid,
+                    "members": [{"uuid": row.get("uuid"), "taken_at": row.get("taken_at"), "quality_score": row.get("quality_score"), "sharpness": row.get("sharpness"), "embedding_vec": emb}],
+                    "rep_embedding": emb,
+                    "rep_time": ts,
+                    "winner_uuid": row.get("uuid") if (pp or {}).get("is_stack_winner") else None,
+                }
+                clusters.append(cluster)
+                clusters_by_id[cid] = cluster
+
+            # Seed clusters from photos already assigned to this project so resume/dedup stays stable.
+            candidate_uuids = {c["uuid"] for c in candidates}
+            for puuid, pp in existing_project_photos.items():
+                row = existing.get(puuid)
+                if row:
+                    _seed_cluster_from_row(row, pp)
+            # also seed from any analyzed candidate photo that already has a cluster (even if not in project_photos)
+            for item in candidates:
+                row = existing.get(item["uuid"])
+                if row and row.get("cluster_id") and row.get("embedding"):
+                    _seed_cluster_from_row(row, existing_project_photos.get(item["uuid"]))
+
+            done = 0
+            kept_unique_stacks = set()
+            # count existing winners for recommendation
+            for puuid, pp in existing_project_photos.items():
+                if pp.get("is_stack_winner"):
+                    row = existing.get(puuid) or {}
+                    if row.get("cluster_id"):
+                        kept_unique_stacks.add(row.get("cluster_id"))
+                    else:
+                        kept_unique_stacks.add(f"photo:{puuid}")
+            embedder = None
+            embedder_error = None
+
+            for item in candidates:
+                photo_uuid = item["uuid"]
+                existing_pp = existing_project_photos.get(photo_uuid)
+                if resume and existing_pp:
+                    done += 1
+                    # Skip already-scanned project photos (resume). Emit occasional progress so UI doesn't look frozen.
+                    if done == total or done % 25 == 0:
+                        yield _sse({"type": "status", "message": f"Resuming scan... skipped {done}/{total} already-scanned photos", "progress": {"done": done, "total": total}})
+                    continue
+                cached = existing.get(photo_uuid)
+                thumb_path = None
+                analysis: dict[str, Any] = {}
+
+                # Ensure thumbnail (needed for analysis and UI)
+                thumb_path = export_thumbnail(photo_uuid)
+                if not thumb_path:
+                    # Still emit a placeholder event so UI can show progress
+                    done += 1
+                    yield _sse({
+                        "type": "photo_error",
+                        "uuid": photo_uuid,
+                        "filename": item.get("filename"),
+                        "message": "Could not generate thumbnail (missing or cloud-only asset not available)",
+                        "progress": {"done": done, "total": total},
+                    })
+                    continue
+
+                # Use cached analysis when available
+                if cached and cached.get("analyzed_at"):
+                    analysis = {
+                        "sharpness": cached.get("sharpness"),
+                        "exposure_score": cached.get("exposure_score"),
+                        "quality_score": cached.get("quality_score"),
+                        "is_blurry": bool(cached.get("is_blurry")),
+                        "width": cached.get("width") or item.get("width"),
+                        "height": cached.get("height") or item.get("height"),
+                        "orientation": cached.get("orientation") or item.get("orientation"),
+                    }
+                    embedding_vec = _load_embedding_for_photo(cached)
+                else:
+                    try:
+                        analysis = analyze_photo_file(thumb_path)
+                    except Exception as e:
+                        analysis = {
+                            "sharpness": None,
+                            "exposure_score": None,
+                            "quality_score": 0.0,
+                            "is_blurry": False,
+                            "width": item.get("width"),
+                            "height": item.get("height"),
+                            "orientation": item.get("orientation"),
+                        }
+                    # Embedding
+                    embedding_vec = None
+                    try:
+                        if embedder is None:
+                            embedder = get_embedder()
+                        embedding_vec = embedder.embed_image(thumb_path)
+                    except Exception as e:
+                        embedder_error = str(e)
+                        embedding_vec = None
+
+                photo_record: dict[str, Any] = {
+                    **item,
+                    **analysis,
+                    "thumb_path": thumb_path,
+                    "analyzed_at": utc_now(),
+                }
+                if embedding_vec is not None:
+                    photo_record["embedding"] = ClipEmbedder.to_blob(embedding_vec)
+                    photo_record["embedding_vec"] = embedding_vec
+                else:
+                    # preserve existing embedding blob if any
+                    if cached and cached.get("embedding"):
+                        photo_record["embedding"] = cached.get("embedding")
+                        photo_record["embedding_vec"] = _load_embedding_for_photo(cached)
+
+                # Incremental clustering
+                replaces = _cluster_incremental(photo_record, clusters)
+
+                # Persist photo
+                upsert_photo(photo_record)
+
+                # Assign to project (preserve existing status on conflict in DB; also preserve in emitted payload)
+                source = "scan"
+                if project.get("type") == "yearly":
+                    # Mark as in_between by default; trip_highlight seeding can be layered later.
+                    source = "in_between"
+                existing_status = (existing_pp or {}).get("status") or "unreviewed"
+                assign_project_photo(
+                    project_id,
+                    photo_uuid,
+                    status=existing_status,
+                    source=source,
+                    is_stack_winner=int(photo_record.get("is_stack_winner") or 0),
+                )
+                photo_record["status"] = existing_status
+
+                if photo_record.get("is_stack_winner"):
+                    kept_unique_stacks.add(photo_record.get("cluster_id"))
+
+                done += 1
+                payload = _photo_payload(
+                    photo_record,
+                    project_id,
+                    progress_done=done,
+                    progress_total=total,
+                    replaces_winner_uuid=photo_record.get("_replaces_winner_uuid"),
+                )
+                # include current recommendation (updates as unique stacks become known)
+                if project.get("type") == "trip":
+                    rec = recommend_print_target(
+                        start_date=project.get("start_date"),
+                        end_date=project.get("end_date"),
+                        unique_stacks=len(kept_unique_stacks),
+                        pacing_preset=project.get("pacing_preset") or "balanced",
+                    )
+                    payload["recommendation"] = rec
+                yield _sse(payload)
+
+            # Final recommendation/update
+            if project.get("type") == "trip":
+                rec = recommend_print_target(
+                    start_date=project.get("start_date"),
+                    end_date=project.get("end_date"),
+                    unique_stacks=len(kept_unique_stacks),
+                    pacing_preset=project.get("pacing_preset") or "balanced",
+                )
+                # Persist targets if not manually overridden
+                if not project.get("target_override"):
+                    update_project_targets(project_id, rec["target_min"], rec["target_max"])
+                yield _sse({"type": "complete", "project_id": project_id, "total": total, "analyzed": done, "recommendation": rec, "embedder_error": embedder_error})
+            else:
+                yield _sse({"type": "complete", "project_id": project_id, "total": total, "analyzed": done, "embedder_error": embedder_error})
+
+        except Exception as e:
+            yield _sse({"type": "error", "message": str(e)})
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
+
+
+@app.get("/api/export-location")
+def api_get_export_location() -> dict[str, Any]:
+    return {"base_dir": get_setting("export_base_dir"), "default_dir": str(EXPORTS_DIR)}
+
+
+@app.post("/api/export-location/pick")
+def api_pick_export_location() -> dict[str, Any]:
+    """Open a native macOS Finder folder picker and save the chosen base for future exports."""
+    script = """
+tell application "Finder"
+    activate
+    set chosenFolder to choose folder with prompt "Choose base folder for photo book exports"
+    return POSIX path of chosenFolder
+end tell
+"""
+    proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    if proc.returncode != 0:
+        err = (proc.stderr.strip() or proc.stdout.strip())
+        if "cancel" in err.lower() or "-128" in err:
+            return {"cancelled": True, "base_dir": get_setting("export_base_dir")}
+        raise HTTPException(status_code=500, detail=f"Folder picker failed: {err}")
+    chosen = proc.stdout.strip().rstrip("/")
+    if not chosen:
+        return {"cancelled": True, "base_dir": get_setting("export_base_dir")}
+    set_setting("export_base_dir", chosen)
+    return {"cancelled": False, "base_dir": chosen}
+
+
+@app.delete("/api/export-location")
+def api_reset_export_location() -> dict[str, Any]:
+    set_setting("export_base_dir", None)
+    return {"base_dir": None, "default_dir": str(EXPORTS_DIR)}
+
+
+# Convenience: serve frontend assets if any are added later
+@app.get("/assets/{path:path}")
+def assets(path: str):
+    file_path = FRONTEND_DIR / path
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(str(file_path))
