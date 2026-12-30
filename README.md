@@ -6,7 +6,7 @@ A local, privacy-first macOS web app that reads from Apple Photos, scores and gr
 
 - **Trip projects**: filter by date range + optional location radius, score photos, collapse near-duplicates, and triage to a target print count.
 - **Yearly book projects**: pick a year from a dropdown and scan only the days not already covered by trip projects (in-between moments), balancing picks across months and sources.
-- **Live scan UI**: SSE-streamed analysis with current-photo spotlight, quality badges, and a dynamic masonry grid.
+- **Tinder-style triage**: one unreviewed stack winner at a time with quality badges and decision buttons; SSE-scanned photos appear in the grid below without stealing focus.
 - **One-hand triage**: `→` keep, `←` reject, `↑` maybe, `↓` undo/step back.
 - **Apple Photos sync**: creates/updates a year folder and a real Photos album inside it via AppleScript.
 - **Export folders** (print-ready copy): `exports/<year>/<album_name>/`, using the same name as the Photos album.
@@ -76,7 +76,7 @@ Open: http://127.0.0.1:8000
 1. Click **New project**.
 2. Choose **Trip book** (date range + optional location radius) or **Yearly book** (year dropdown).
 3. Click **Resume scan** to continue scanning only photos not yet scanned for this project, or **Fresh scan** to re-check the whole scope. Your keep/maybe/reject decisions are preserved.
-4. Triage photos with arrow keys or buttons; stack losers are hidden from the grid (click a stack badge to compare and swap the winner).
+4. Triage from the **Current photo** card at the top (one unreviewed stack winner at a time, with Keep / Maybe / Reject / Undo buttons or arrow keys). The full grid sits below when you scroll down; stack losers stay hidden everywhere (click a stack badge to compare and swap the winner).
 5. Click **Sync to Photos** to create/update the year folder and album with kept photos.
 6. Optionally click **Choose export spot…** to pick a base folder in Finder (saved locally for future exports). Click **Use default** to go back to `photo-curator/exports/`.
 7. Click **Export folder** to copy kept originals to `<base>/<year>/<album_name>/`.

@@ -37,7 +37,7 @@
       <div>
         <div class="text-xs uppercase tracking-[0.18em] text-gray-500 mb-1">Local / Private / Apple Photos</div>
         <h1 class="text-3xl md:text-4xl font-semibold tracking-tight">Photo Book Curator</h1>
-        <p class="text-sm text-gray-600 mt-2 max-w-3xl">Score, group, and triage photos locally. Builds real Apple Photos albums and export folders using <span class="font-mono">year/trips/...</span> and <span class="font-mono">year/full_year_&lt;year&gt;</span>.</p>
+        <p class="text-sm text-gray-600 mt-2 max-w-3xl">Score, group, and triage photos locally. Builds real Apple Photos albums and export folders using <span class="font-mono">&lt;year&gt;/&lt;album_name&gt;</span>.</p>
       </div>
       <div class="flex gap-2 items-center">
         <button id="refreshProjectsBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Refresh</button>
@@ -68,6 +68,8 @@
           <button id="chooseExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Choose export spot…</button>
           <button id="resetExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Use default</button>
         </div>
+        <p id="scanStatus" class="text-xs text-gray-600 -mt-1 mb-1">Idle. Pick a project and start a scan.</p>
+        <p id="scanCount" class="text-xs text-gray-500 mb-2">0 / 0 analyzed</p>
         <div id="exportBaseInfo" class="text-xs text-gray-500 mb-3">Export base: default (project/exports)</div>
         <p class="text-xs text-gray-500 -mt-1 mb-3">Resume skips photos already scanned for this project. Fresh scan re-checks the whole scope (keeps your keep/maybe/reject decisions).</p>
 
@@ -110,24 +112,23 @@
         </div>
       </div>
 
-      <!-- Live scan spotlight -->
-      <div class="bg-white border rounded-2xl p-4 shadow-sm min-w-0">
+      <!-- Current photo triage (Tinder-style) -->
+      <div id="currentPhotoSection" class="bg-white border rounded-2xl p-4 shadow-sm min-w-0">
         <div class="flex items-center justify-between gap-3 mb-3">
           <div>
-            <h2 class="font-semibold">Live scan spotlight</h2>
-            <p id="scanStatus" class="text-sm text-gray-500">Idle. Pick a project and start a scan.</p>
+            <h2 class="font-semibold">Current photo</h2>
+            <p class="text-sm text-gray-500">Next unreviewed stack winner · decide with arrow keys or buttons</p>
           </div>
           <div class="text-right">
-            <div id="scanCount" class="text-sm font-medium text-gray-800">0 / 0</div>
-            <div class="text-xs text-gray-500">analyzed</div>
+            <div id="currentQueueLabel" class="text-sm font-medium text-gray-800">0 unreviewed</div>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-4">
-          <div class="relative bg-gray-100 rounded-xl overflow-hidden aspect-[4/5] border">
-            <img id="spotlightImg" alt="" class="w-full h-full object-cover hidden" />
-            <div id="spotlightEmpty" class="absolute inset-0 flex items-center justify-center text-sm text-gray-500 p-6 text-center">The currently analyzed photo will appear here.</div>
-            <div id="spotlightPulse" class="hidden absolute top-3 left-3 px-2 py-1 rounded-full bg-blue-600 text-white text-xs pulse-ring">Analyzing</div>
+        <div class="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
+          <div class="relative bg-gray-100 rounded-xl overflow-hidden border flex items-center justify-center" style="min-height: 380px; max-height: 70vh;">
+            <img id="currentImg" alt="Current photo" class="max-w-full max-h-[70vh] object-contain hidden" />
+            <div id="currentEmpty" class="absolute inset-0 flex items-center justify-center text-sm text-gray-500 p-6 text-center">No unreviewed stack winners yet. Create a project and scan to start triaging.</div>
+            <div id="currentStackBadgeWrap" class="hidden absolute top-3 left-3"></div>
           </div>
           <div class="min-w-0">
             <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
@@ -136,7 +137,7 @@
               <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Quality</div><div id="mQuality" class="text-lg font-semibold">—</div></div>
               <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Orientation</div><div id="mOrientation" class="text-lg font-semibold">—</div></div>
             </div>
-            <div class="flex flex-wrap gap-2 mb-3" id="spotlightBadges"></div>
+            <div class="flex flex-wrap gap-2 mb-3" id="currentBadges"></div>
             <div class="text-sm text-gray-700 space-y-1 min-w-0">
               <div class="truncate"><span class="text-gray-500">File:</span> <span id="mFilename">—</span></div>
               <div class="truncate"><span class="text-gray-500">Taken:</span> <span id="mTaken">—</span></div>
@@ -145,14 +146,14 @@
             </div>
 
             <div class="mt-5 border-t pt-4">
-              <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">One-hand triage</div>
-              <div class="flex flex-wrap gap-3 items-center text-sm text-gray-700">
-                <span class="inline-flex items-center gap-2"><span class="keycap">←</span> Reject</span>
-                <span class="inline-flex items-center gap-2"><span class="keycap">↑</span> Maybe</span>
-                <span class="inline-flex items-center gap-2"><span class="keycap">→</span> Keep</span>
-                <span class="inline-flex items-center gap-2"><span class="keycap">↓</span> Undo / back</span>
+              <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">Decide</div>
+              <div class="flex flex-wrap gap-2 mb-3">
+                <button class="px-4 py-2 rounded-lg bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 font-medium" data-current-action="reject">← Reject</button>
+                <button class="px-4 py-2 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 font-medium" data-current-action="maybe">↑ Maybe</button>
+                <button class="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 font-medium" data-current-action="keep">→ Keep</button>
+                <button class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm" data-current-action="undo">↓ Undo</button>
               </div>
-              <p class="text-xs text-gray-500 mt-2">Triage works while scanning. Click a photo to select it; click a stack badge to compare and swap winner.</p>
+              <p class="text-xs text-gray-500">Shows the next unreviewed stack winner. Stack losers stay hidden; click a stack badge to compare and swap the winner.</p>
             </div>
           </div>
         </div>
@@ -361,10 +362,8 @@
 
     function exportPathPreview(p) {
       const year = (p.start_date || p.end_date || p.id || '').match(/\d{4}/)?.[0] || new Date().getFullYear();
-      if (p.type === 'yearly') return `${year}/full_year_${year}/`;
-      const name = (p.name || 'trip').replace(/^Book\s*-\s*Trip:\s*/i,'').replace(/^Book\s*-\s*/i,'').trim();
-      const slug = name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0,60) || 'trip';
-      return `${year}/trips/${slug}/`;
+      if (p.type === 'yearly') return `${year}/Full_Year_${year}/`;
+      return `${year}/${p.name || 'Trip'}/`;
     }
 
     function updatePresetButtons() {
@@ -388,11 +387,11 @@
         ingestPhoto(row, { resort: false });
       }
       sortOrder();
-      // select first unreviewed or first
-      state.selectedUuid = state.order.find(u => photoStatus(state.photos.get(u)) === 'unreviewed') || state.order[0] || null;
+      // focus first unreviewed stack winner
+      state.selectedUuid = triageQueue()[0]?.uuid || winnerPhotos()[0]?.uuid || null;
       renderGrid();
       renderProgress();
-      updateSpotlightFromSelection();
+      renderCurrent();
     }
 
     async function loadBalance() {
@@ -476,19 +475,22 @@
       return ids.map(id => state.photos.get(id)).filter(Boolean).sort((a,b) => (b.quality_score||0)-(a.quality_score||0));
     }
 
-    function visiblePhotos() {
-      const filter = state.filter;
+    function winnerPhotos() {
+      // Hide stack losers everywhere; losers are only shown in the stack comparison modal.
       const out = [];
       for (const uuid of state.order) {
         const p = state.photos.get(uuid);
         if (!p) continue;
-        // Hide stack losers everywhere in the grid; losers are only shown in the stack comparison modal.
         if (p.cluster_id && !p.is_stack_winner) continue;
-        const st = photoStatus(p);
-        if (filter === 'all') { out.push(p); continue; }
-        if (st === filter) out.push(p);
+        out.push(p);
       }
       return out;
+    }
+
+    function visiblePhotos() {
+      const filter = state.filter;
+      if (filter === 'all') return winnerPhotos();
+      return winnerPhotos().filter(p => photoStatus(p) === filter);
     }
 
     // ---------- Rendering ----------
@@ -574,12 +576,43 @@
       }
     }
 
-    function setSpotlight(photo, { analyzing = false } = {}) {
-      if (!photo) return;
-      $('spotlightImg').src = photo.thumb_url;
-      $('spotlightImg').classList.remove('hidden');
-      $('spotlightEmpty').classList.add('hidden');
-      $('spotlightPulse').classList.toggle('hidden', !analyzing);
+    function triageQueue() {
+      return winnerPhotos().filter(p => photoStatus(p) === 'unreviewed');
+    }
+
+    function renderCurrent() {
+      const queue = triageQueue();
+      const focused = state.photos.get(state.selectedUuid);
+      const usableFocus = focused && !(focused.cluster_id && !focused.is_stack_winner) ? focused : null;
+      const photo = usableFocus || queue[0] || winnerPhotos()[0] || null;
+      if (photo && photo.uuid !== state.selectedUuid) state.selectedUuid = photo.uuid;
+      $('currentQueueLabel').textContent = `${queue.length} unreviewed`;
+
+      const img = $('currentImg');
+      const empty = $('currentEmpty');
+      const stackWrap = $('currentStackBadgeWrap');
+      if (!photo) {
+        img.classList.add('hidden');
+        empty.classList.remove('hidden');
+        empty.textContent = queue.length === 0 && state.photos.size > 0
+          ? 'All caught up — no unreviewed stack winners.'
+          : 'No unreviewed stack winners yet. Create a project and scan to start triaging.';
+        stackWrap.classList.add('hidden');
+        $('currentBadges').innerHTML = '';
+        $('mSharpness').textContent = '—';
+        $('mExposure').textContent = '—';
+        $('mQuality').textContent = '—';
+        $('mOrientation').textContent = '—';
+        $('mFilename').textContent = '—';
+        $('mTaken').textContent = '—';
+        $('mPlace').textContent = '—';
+        $('mCluster').textContent = '—';
+        return;
+      }
+
+      img.src = photo.thumb_url;
+      img.classList.remove('hidden');
+      empty.classList.add('hidden');
       $('mSharpness').textContent = fmtNum(photo.sharpness, 0);
       $('mExposure').textContent = fmtNum(photo.exposure_score, 2);
       $('mQuality').textContent = fmtNum(photo.quality_score, 0);
@@ -588,24 +621,33 @@
       $('mTaken').textContent = fmtDate(photo.taken_at);
       $('mPlace').textContent = photo.place_name || '—';
       $('mCluster').textContent = photo.cluster_id || '—';
-      const badges = [];
-      if (photo.is_blurry) badges.push('<span class="badge bg-red-50 text-red-700 border-red-200">Blurry</span>');
-      if (photo.is_stack_winner) badges.push('<span class="badge bg-green-50 text-green-700 border-green-200">Stack winner</span>');
-      if (photo.cluster_id) {
-        const size = (state.clusters.get(photo.cluster_id) || []).length;
-        if (size > 1) badges.push(`<span class="badge bg-blue-50 text-blue-700 border-blue-200">Duplicate stack (${size})</span>`);
+
+      const size = photo.cluster_id ? (state.clusters.get(photo.cluster_id) || []).length : 0;
+      if (photo.cluster_id && size > 1) {
+        stackWrap.classList.remove('hidden');
+        stackWrap.innerHTML = `<button class="stack-pill text-xs px-3 py-1.5 rounded-full shadow hover:opacity-90" data-stack="${esc(photo.cluster_id)}">${size} shots · compare stack</button>`;
+      } else {
+        stackWrap.classList.add('hidden');
+        stackWrap.innerHTML = '';
       }
+
+      const badges = [];
+      const st = photoStatus(photo);
+      if (st !== 'unreviewed') {
+        const style = st === 'keep' ? 'bg-green-50 text-green-700 border-green-200'
+          : st === 'reject' ? 'bg-red-50 text-red-700 border-red-200'
+          : 'bg-amber-50 text-amber-700 border-amber-200';
+        badges.push(`<span class="badge ${style}">${st}</span>`);
+      }
+      if (size > 1) badges.push(`<span class="badge bg-blue-50 text-blue-700 border-blue-200">Duplicate stack (${size})</span>`);
+      if (photo.is_stack_winner) badges.push('<span class="badge bg-green-50 text-green-700 border-green-200">Stack winner</span>');
+      if (photo.is_blurry) badges.push('<span class="badge bg-red-50 text-red-700 border-red-200">Blurry</span>');
       if (photo.width && photo.height) {
         const lowRes = Math.max(photo.width, photo.height) < 1200;
         badges.push(`<span class="badge ${lowRes ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-700'}">${photo.width}×${photo.height}${lowRes ? ' low-res' : ''}</span>`);
       }
       if (photo.source) badges.push(`<span class="badge bg-gray-50 text-gray-700">${esc(photo.source)}</span>`);
-      $('spotlightBadges').innerHTML = badges.join(' ');
-    }
-
-    function updateSpotlightFromSelection() {
-      const p = state.photos.get(state.selectedUuid);
-      if (p) setSpotlight(p, { analyzing: false });
+      $('currentBadges').innerHTML = badges.join(' ');
     }
 
     // ---------- Triage ----------
@@ -616,7 +658,6 @@
       if (!photo) return;
       const prev = photoStatus(photo);
       if (prev === status) {
-        // still advance selection on keep/reject/maybe for fast flow
         if (['keep','reject','maybe'].includes(status)) selectNext();
         return;
       }
@@ -626,6 +667,7 @@
       // optimistic UI
       renderGrid();
       renderProgress();
+      renderCurrent();
       try {
         await api(`/api/projects/${encodeURIComponent(p.id)}/triage`, {
           method: 'PATCH',
@@ -640,6 +682,7 @@
         state.photos.set(uuid, photo);
         renderGrid();
         renderProgress();
+        renderCurrent();
         alert('Failed to update status: ' + err.message);
       }
     }
@@ -648,26 +691,27 @@
       if (!uuid || !state.photos.has(uuid)) return;
       state.selectedUuid = uuid;
       renderGrid();
-      updateSpotlightFromSelection();
-      // ensure visible
-      const card = document.querySelector(`[data-select="${CSS.escape(uuid)}"]`);
-      if (card) card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      renderCurrent();
+      // Bring the current-photo view into view when selecting from the grid below.
+      const section = $('currentPhotoSection');
+      if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     function selectNext() {
-      const visible = visiblePhotos();
-      if (!visible.length) return;
-      const idx = visible.findIndex(p => p.uuid === state.selectedUuid);
-      const next = visible[Math.min(visible.length - 1, idx + 1)] || visible[visible.length - 1];
-      selectByUuid(next.uuid);
+      // Advance to the next unreviewed stack winner.
+      const next = triageQueue()[0] || winnerPhotos()[0] || null;
+      state.selectedUuid = next ? next.uuid : null;
+      renderGrid();
+      renderCurrent();
     }
 
     function selectPrev() {
-      const visible = visiblePhotos();
-      if (!visible.length) return;
-      const idx = visible.findIndex(p => p.uuid === state.selectedUuid);
-      const prev = visible[Math.max(0, idx - 1)] || visible[0];
-      selectByUuid(prev.uuid);
+      const queue = triageQueue();
+      const idx = queue.findIndex(p => p.uuid === state.selectedUuid);
+      const prev = queue[Math.max(0, idx - 1)] || queue[0];
+      state.selectedUuid = prev ? prev.uuid : null;
+      renderGrid();
+      renderCurrent();
     }
 
     async function undoLast() {
@@ -726,9 +770,10 @@
           m.is_stack_winner = (m.uuid === winnerUuid);
           state.photos.set(m.uuid, m);
         }
+        state.selectedUuid = winnerUuid;
         renderGrid();
         openStackModal(clusterId); // refresh modal
-        updateSpotlightFromSelection();
+        renderCurrent();
       } catch (err) {
         alert('Failed to set winner: ' + err.message);
       }
@@ -744,7 +789,6 @@
       const freshBtn = $('freshScanBtn'); if (freshBtn) freshBtn.disabled = false;
       $('stopScanBtn').disabled = true;
       $('scanStatus').textContent = 'Scan stopped.';
-      $('spotlightPulse').classList.add('hidden');
     }
 
     async function startScan(opts = {}) {
@@ -759,7 +803,6 @@
       const freshBtn = $('freshScanBtn'); if (freshBtn) freshBtn.disabled = true;
       $('stopScanBtn').disabled = false;
       $('scanStatus').textContent = resume ? 'Resuming scan (skipping already scanned photos)...' : 'Starting fresh scan...';
-      $('spotlightPulse').classList.remove('hidden');
 
       // Load existing photos first so scan merges into them / preserves triage state
       await loadProjectPhotos();
@@ -836,10 +879,8 @@
           }
         }
 
-        // Auto-select first photo if none
-        if (!state.selectedUuid) state.selectedUuid = data.uuid;
-        // Keep spotlight on the currently analyzed photo
-        setSpotlight(state.photos.get(data.uuid), { analyzing: true });
+        // Keep focus on the next unreviewed stack winner; scanning must not jump the current card.
+        if (!state.selectedUuid && data.is_stack_winner) state.selectedUuid = data.uuid;
 
         // If recommendation came along, stash on project for display
         if (data.recommendation) {
@@ -849,6 +890,7 @@
 
         renderGrid();
         renderProgress();
+        renderCurrent();
         return;
       }
       if (type === 'photo_error') {
@@ -1035,6 +1077,7 @@
         btn.className = 'filter-btn px-3 py-1.5 rounded-lg border text-sm ' + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white');
       });
       renderGrid();
+      renderCurrent();
     }
 
     async function setPreset(preset) {
@@ -1079,14 +1122,21 @@
 
     // ---------- Event wiring ----------
     document.addEventListener('click', async (e) => {
+      const currentAction = e.target.closest('[data-current-action]');
+      if (currentAction) {
+        const act = currentAction.dataset.currentAction;
+        if (act === 'undo') { await undoLast(); return; }
+        if (state.selectedUuid && ['keep','reject','maybe'].includes(act)) {
+          await setStatus(state.selectedUuid, act);
+        }
+        return;
+      }
       const actionBtn = e.target.closest('[data-action]');
       if (actionBtn) {
         const uuid = actionBtn.dataset.uuid;
         const action = actionBtn.dataset.action;
         if (uuid && action) {
-          selectByUuid(uuid);
           await setStatus(uuid, action);
-          if (action === 'keep' || action === 'reject' || action === 'maybe') selectNext();
         }
         return;
       }
@@ -1117,9 +1167,9 @@
       }
       const p = currentProject();
       if (!p) return;
-      if (e.key === 'ArrowRight') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'keep'); selectNext(); } }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'reject'); selectNext(); } }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); if (state.selectedUuid) { await setStatus(state.selectedUuid, 'maybe'); selectNext(); } }
+      if (e.key === 'ArrowRight') { e.preventDefault(); if (state.selectedUuid) await setStatus(state.selectedUuid, 'keep'); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); if (state.selectedUuid) await setStatus(state.selectedUuid, 'reject'); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (state.selectedUuid) await setStatus(state.selectedUuid, 'maybe'); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); await undoLast(); }
       else if (e.key === 'Escape') { stopScan(); }
     });
