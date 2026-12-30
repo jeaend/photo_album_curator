@@ -34,6 +34,9 @@ class ScopeConfig:
     include_missing_gps: bool = True
     travel_buffer_days: int = 0
     exclude_date_ranges: list[tuple[str, str]] | None = None  # ISO date/datetime strings
+    exclude_screenshots: bool = False
+    exclude_favorites: bool = False
+    library_filter: str = "both"  # "both" | "personal" | "shared"
 
 
 def _parse_iso(dt: str | datetime | None) -> datetime | None:
@@ -106,6 +109,9 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
         "width": width,
         "height": height,
         "orientation": classify_orientation(width, height),
+        "is_screenshot": bool(getattr(info, "screenshot", False)),
+        "is_favorite": bool(getattr(info, "favorite", False)),
+        "is_shared_library": bool(getattr(info, "shared_library", False)),
         "path": getattr(info, "path", None),
         "ismissing": bool(getattr(info, "ismissing", False)),
         "iscloudasset": bool(getattr(info, "iscloudasset", False)),
@@ -113,9 +119,10 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
 
 
 def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
-    """Query Apple Photos via osxphotos and apply scope filters."""
+    """Query Apple Photos via osxphotos and apply scope filters. Never includes videos."""
     db = get_photosdb()
-    photos = list(db.photos())
+    # HARD GUARDRAIL: Never touch videos (still photos only).
+    photos = list(db.photos(images=True, movies=False))
     start = _parse_iso(scope.start_date)
     end = _parse_iso(scope.end_date)
     if end is not None:
@@ -141,8 +148,12 @@ def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
             re = re.replace(hour=23, minute=59, second=59, microsecond=999999)
         excluded_ranges.append((rs, re))
 
+    lib_filter = (scope.library_filter or "both").lower()
     out: list[dict[str, Any]] = []
     for p in photos:
+        # Double-check: never include videos or already-trashed items.
+        if getattr(p, "ismovie", False) or not getattr(p, "isphoto", True) or getattr(p, "intrash", False):
+            continue
         item = _photo_to_dict(p)
         taken = _parse_iso(item.get("taken_at"))
 
@@ -153,6 +164,16 @@ def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
             continue
         # Exclude specific date ranges (used by yearly scan to skip trip-covered dates)
         if taken and any(rs <= taken <= re for rs, re in excluded_ranges):
+            continue
+
+        # Library & flag filters
+        if lib_filter == "personal" and item.get("is_shared_library"):
+            continue
+        if lib_filter == "shared" and not item.get("is_shared_library"):
+            continue
+        if scope.exclude_screenshots and item.get("is_screenshot"):
+            continue
+        if scope.exclude_favorites and item.get("is_favorite"):
             continue
 
         lat, lon = item.get("lat"), item.get("lon")

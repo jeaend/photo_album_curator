@@ -84,7 +84,19 @@ def compute_quality_score(sharpness: float | None, exposure: float | None, width
 
 
 class ClipEmbedder:
-    """Lazy-loaded OpenCLIP embedder."""
+    """Lazy-loaded OpenCLIP embedder (image embeddings + local zero-shot clutter scoring)."""
+
+    CLUTTER_PROMPTS: tuple[tuple[str, str], ...] = (
+        ("screenshot", "a smartphone screenshot of a chat message, app interface, webpage, or map"),
+        ("document / text", "a photo of a paper document, receipt, menu, handwritten note, or printed sign with text"),
+        ("product / label", "a close-up photo of a product bottle, label, price tag, barcode, or item on a store shelf"),
+        ("random stuff", "a mundane utility snapshot of an everyday object, parking spot, serial number, or whiteboard"),
+    )
+    MEMORY_PROMPTS: tuple[str, ...] = (
+        "a candid photo of people, friends, family, or smiling portraits",
+        "a scenic travel photograph of nature, landscape, beach, mountains, or city skyline",
+        "a memorable photo of a pet, celebration, dinner table, or landmark architecture",
+    )
 
     def __init__(self, model_name: str = "ViT-B-32", pretrained: str = "laion2b_s34b_b79k"):
         self.model_name = model_name
@@ -93,6 +105,8 @@ class ClipEmbedder:
         self._preprocess = None
         self._tokenizer = None
         self._device = None
+        self._clutter_text_vecs: list[tuple[str, np.ndarray]] | None = None
+        self._memory_text_vecs: list[np.ndarray] | None = None
 
     def _ensure_loaded(self):
         if self._model is not None:
@@ -106,7 +120,27 @@ class ClipEmbedder:
         model = model.to(self._device)
         self._model = model
         self._preprocess = preprocess
+        self._tokenizer = open_clip.get_tokenizer(self.model_name)
         self._torch = torch
+
+    def _ensure_text_prompts(self) -> None:
+        if self._clutter_text_vecs is not None and self._memory_text_vecs is not None:
+            return
+        self._ensure_loaded()
+        assert self._model is not None and self._tokenizer is not None
+        clutter_texts = [p for _, p in self.CLUTTER_PROMPTS]
+        memory_texts = list(self.MEMORY_PROMPTS)
+        all_texts = clutter_texts + memory_texts
+        tokens = self._tokenizer(all_texts).to(self._device)
+        with self._torch.no_grad():
+            feats = self._model.encode_text(tokens)
+            feats = feats / feats.norm(dim=-1, keepdim=True)
+        vecs = feats.detach().cpu().numpy().astype(np.float32)
+        n_clutter = len(clutter_texts)
+        self._clutter_text_vecs = [
+            (self.CLUTTER_PROMPTS[i][0], vecs[i]) for i in range(n_clutter)
+        ]
+        self._memory_text_vecs = [vecs[n_clutter + i] for i in range(len(memory_texts))]
 
     def embed_image(self, image_path: str) -> np.ndarray:
         self._ensure_loaded()
@@ -118,6 +152,46 @@ class ClipEmbedder:
             feat = self._model.encode_image(tensor)
             feat = feat / feat.norm(dim=-1, keepdim=True)
         return feat.squeeze(0).detach().cpu().numpy().astype(np.float32)
+
+    def score_clutter(
+        self,
+        embedding: np.ndarray | None,
+        *,
+        is_screenshot: bool = False,
+        is_blurry: bool = False,
+    ) -> dict[str, Any]:
+        """Compute local 0-100 clutter score and category tag from flags + CLIP embedding."""
+        if is_screenshot:
+            return {"clutter_score": 96.0, "clutter_label": "screenshot"}
+
+        if embedding is None or embedding.size == 0:
+            if is_blurry:
+                return {"clutter_score": 68.0, "clutter_label": "blurry"}
+            return {"clutter_score": 15.0, "clutter_label": "photo"}
+
+        self._ensure_text_prompts()
+        assert self._clutter_text_vecs is not None and self._memory_text_vecs is not None
+
+        best_label = "random stuff"
+        best_clutter = -1.0
+        for label, vec in self._clutter_text_vecs:
+            sim = cosine_similarity(embedding, vec)
+            if sim > best_clutter:
+                best_clutter = sim
+                best_label = label
+
+        best_memory = max(cosine_similarity(embedding, vec) for vec in self._memory_text_vecs)
+        diff = best_clutter - best_memory
+        raw_score = max(0.0, min(94.0, 50.0 + diff * 500.0))
+
+        if raw_score >= 54.0:
+            score = min(94.0, raw_score + (8.0 if is_blurry else 0.0))
+            return {"clutter_score": round(score, 1), "clutter_label": best_label}
+
+        if is_blurry:
+            return {"clutter_score": round(max(62.0, raw_score + 18.0), 1), "clutter_label": "blurry"}
+
+        return {"clutter_score": round(raw_score, 1), "clutter_label": "photo"}
 
     @staticmethod
     def to_blob(vec: np.ndarray) -> bytes:

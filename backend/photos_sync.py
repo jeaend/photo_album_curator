@@ -535,11 +535,42 @@ def _quote_applescript_string(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def sync_album(album_name: str, uuids: list[str], folder_name: str | None = None) -> dict[str, object]:
+def sync_album(
+    album_name: str,
+    uuids: list[str],
+    folder_name: str | None = None,
+    *,
+    verify_not_movie: bool = False,
+) -> dict[str, object]:
     """Create/update a real Apple Photos album by UUID. Returns summary."""
+    skipped_movies = 0
+    if verify_not_movie and uuids:
+        # HARD GUARDRAIL: Never add videos to cleanup/staging albums.
+        import osxphotos  # type: ignore
+
+        db = osxphotos.PhotosDB()
+        by_uuid = {p.uuid: p for p in db.photos(uuid=list(uuids))}
+        safe_uuids: list[str] = []
+        for u in uuids:
+            info = by_uuid.get(u)
+            if info is None:
+                continue
+            if getattr(info, "ismovie", False) or not getattr(info, "isphoto", True):
+                skipped_movies += 1
+                continue
+            safe_uuids.append(u)
+        uuids = safe_uuids
+
     if not uuids:
         # Still ensure album exists? No-op is safer.
-        return {"album": album_name, "folder": folder_name, "requested": 0, "synced": 0, "skipped": True}
+        return {
+            "album": album_name,
+            "folder": folder_name,
+            "requested": 0,
+            "synced": 0,
+            "skipped": True,
+            "skipped_movies": skipped_movies,
+        }
 
     album = _quote_applescript_string(album_name)
     folder = _quote_applescript_string(folder_name) if folder_name else None

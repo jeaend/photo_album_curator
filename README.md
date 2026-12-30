@@ -4,6 +4,7 @@ A local, privacy-first macOS web app that reads from Apple Photos, scores and gr
 
 ## What it does
 
+- **Declutter mode** (separate from photo books): pick a Month, Week, or Custom date range (with `◀ Prev` / `Next ▶` stepping) to find screenshots, OpenCLIP-detected random stuff/documents/labels, and blurry still photos. Never touches videos, protects Apple Photos Favorites, supports Personal/Shared Library filtering, and safely stages candidates into a **`Curator - To Delete`** Apple Photos album (never deletes files directly).
 - **Trip projects**: filter by date range + optional location radius, score photos, collapse near-duplicates, and triage to a target print count.
 - **Yearly book projects**: pick a year from a dropdown and scan only the days not already covered by trips (detected automatically from trip projects, exported `<year>/<Trip_Name>_<start>_<end>/` folders, and matching Apple Photos albums), balancing picks across months and sources.
 - **Tinder-style triage**: one unreviewed stack winner at a time with quality badges and decision buttons; SSE-scanned photos appear in the grid below without stealing focus.
@@ -16,14 +17,15 @@ A local, privacy-first macOS web app that reads from Apple Photos, scores and gr
 ```text
 photo-curator/
   backend/
-    main.py           # FastAPI app, REST + SSE endpoints
-    db.py             # SQLite schema & CRUD helpers
-    photos_reader.py  # osxphotos querying, scope filtering, thumbnails
-    analyzer.py       # OpenCV sharpness/exposure + OpenCLIP clustering
+    main.py           # FastAPI app, Photo Books & Declutter REST + SSE endpoints
+    db.py             # SQLite schema, migrations & CRUD helpers
+    photos_reader.py  # osxphotos querying (still photos only), scope filtering, thumbnails
+    analyzer.py       # OpenCV sharpness/exposure + OpenCLIP clustering & clutter scoring
     recommender.py    # Print-count suggestion & yearly balance logic
-    photos_sync.py    # AppleScript folder/album creation & file export
+    trip_discovery.py # Trip discovery across DB projects, export folders & Photos albums
+    photos_sync.py    # AppleScript album sync & print-ready sRGB JPEG export (EXIF/IPTC/XMP)
   frontend/
-    index.html        # Live scan UI, masonry grid, arrow-key triage
+    index.html        # Photo Books & Declutter UI, masonry grid, arrow-key triage
   exports/            # Created on export (gitignored)
   requirements.txt
 ```
@@ -73,8 +75,21 @@ Open: http://127.0.0.1:8000
 
 ## Usage
 
-1. Click **New project**.
-2. Choose **Trip book** (date range + optional location radius) or **Yearly book** (year dropdown).
+### 1. Declutter mode (recommended first)
+
+Switch to **Declutter** in the top-right header to thin out screenshots, random photos of stuff (receipts, labels, documents, objects), and blurry shots before curating photo books:
+
+1. Pick a **Month**, **Week**, or **Custom** timeframe (use **◀ Prev** / **Next ▶** to step through the year).
+2. Choose **Library** scope: **Both**, **Personal only**, or **Shared only**. Apple Photos **Favorites** are protected by default, and **videos are never included**.
+3. Click **Scan timeframe** to stream local clutter scoring (screenshots + OpenCLIP text/product/object detection + blur).
+4. Triage from the **Review candidate** card (sorted most likely clutter first): `→` **Keep in library**, `←` **Stage to delete**, `↓` **Undo**. On the **Screenshots** tab you can also bulk-stage all unreviewed screenshots in one click.
+5. Click **Sync to "Curator - To Delete"** to add staged photos to a personal album in Apple Photos.
+6. When ready in Apple Photos, open **Curator - To Delete** (set Photos' top-left library filter to **Both Libraries** if including shared photos), review once, and press **`⌘A`** then **`⌘⌫`** (**Command + Delete/Backspace key**, *not* `⌘D`) to move them to Recently Deleted.
+
+### 2. Photo Books mode (Trip & Yearly projects)
+
+1. Click **New project** and choose **Trip book** (date range + optional location radius) or **Yearly book** (year dropdown — shows detected trips from DB projects, export folders, and Apple Photos albums whose dates will be excluded).
+2. Use **Rename** (trip projects) or **Delete** next to the project selector anytime; deleting a project only removes it from the local curator DB and leaves exported folders and Apple Photos albums untouched.
 3. Click **Resume scan** to continue scanning only photos not yet scanned for this project, or **Fresh scan** to re-check the whole scope. Your keep/maybe/reject decisions are preserved.
 4. Triage from the **Current photo** card at the top (one unreviewed stack winner at a time, with Keep / Maybe / Reject / Undo buttons or arrow keys). The full grid sits below when you scroll down; stack losers stay hidden everywhere. Click a stack badge to compare and swap the winner — choosing a winner, or deciding Keep/Maybe/Reject on the shown winner, automatically rejects all other photos in that stack.
 5. Click **Sync to Photos** to create/update the year folder and album with kept photos.
@@ -119,14 +134,21 @@ Exported files are print-ready sRGB JPEGs (300 DPI, Apple Photos edits applied, 
 - `POST /api/export-location/pick` - open Finder folder picker and save base folder
 - `DELETE /api/export-location` - reset export base to default
 - `POST /api/projects/{id}/export` - export keep set to folder
+- `GET /api/declutter/photos` - list analyzed still photos in a timeframe with declutter status & clutter scores
+- `GET /api/declutter/scan-stream` - SSE stream analyzing still photos in a timeframe for screenshots, random stuff, and blur (videos excluded)
+- `PATCH /api/declutter/triage` - mark a photo `keep`, `trash`, or `unreviewed` in Declutter mode
+- `POST /api/declutter/bulk-triage` - bulk-stage photos (e.g., all unreviewed screenshots in a timeframe)
+- `POST /api/declutter/sync-photos` - stage `trash` photos into `Curator - To Delete` album in Apple Photos (verifies zero videos)
 
 ## Notes / guardrails
 
-- Read-only access to Apple Photos library data (no file moves/deletes inside the Photos library).
-- No photo uploads to external services.
-- Thumbnails/analysis cache are stored locally in `~/.photo_curator/`.
+- **Still photos only (never touches videos)**: all queries enforce `movies=False` / `not ismovie`, and Declutter re-verifies zero videos before syncing to Apple Photos.
+- **Read-only on Apple Photos**: no files are moved or deleted inside the Photos library. Declutter only stages candidates into a personal **`Curator - To Delete`** album; Apple Photos **Favorites** are protected by default.
+- **iCloud Shared Photo Library**: `Curator - To Delete` is a personal album only you see. Deleting a Shared Library photo inside Apple Photos moves it to Recently Deleted for whoever originally added that photo.
+- **Deleting a project is local-only**: removing a project only removes it from `~/.photo_curator/cache.sqlite` — Apple Photos albums, already-exported folders, and the shared thumbnail/analysis cache stay untouched.
+- **100% local & private**: no photo uploads to external services. Thumbnails and analysis cache live in `~/.photo_curator/`.
 - iCloud-optimized assets may not have local originals; thumbnail/export falls back where possible.
-- Sync only adds kept photos to the album; un-keeping a photo later does not remove it automatically.
+- Sync only adds photos to the target album; un-keeping or un-staging a photo later does not remove it from the Photos album automatically.
 
 ## Troubleshooting
 

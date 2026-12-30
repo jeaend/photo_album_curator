@@ -59,6 +59,11 @@ def init_db() -> None:
                 exposure_score  REAL,
                 quality_score   REAL,
                 is_blurry       INTEGER DEFAULT 0,
+                is_screenshot   INTEGER DEFAULT 0,
+                is_favorite     INTEGER DEFAULT 0,
+                is_shared_library INTEGER DEFAULT 0,
+                clutter_score   REAL,
+                clutter_label   TEXT,
                 embedding       BLOB,
                 cluster_id      TEXT,
                 thumb_path      TEXT,
@@ -92,6 +97,13 @@ def init_db() -> None:
                 FOREIGN KEY (photo_uuid) REFERENCES photos(uuid) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS declutter_decisions (
+                photo_uuid      TEXT PRIMARY KEY,
+                status          TEXT NOT NULL,
+                updated_at      TEXT,
+                FOREIGN KEY (photo_uuid) REFERENCES photos(uuid) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key             TEXT PRIMARY KEY,
                 value           TEXT
@@ -101,8 +113,23 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_photos_cluster_id ON photos(cluster_id);
             CREATE INDEX IF NOT EXISTS idx_project_photos_project ON project_photos(project_id);
             CREATE INDEX IF NOT EXISTS idx_project_photos_status ON project_photos(project_id, status);
+            CREATE INDEX IF NOT EXISTS idx_declutter_status ON declutter_decisions(status);
             """
         )
+        # Lightweight migration for existing databases missing new photo columns
+        existing_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(photos)").fetchall()
+        }
+        migrations = [
+            ("is_screenshot", "INTEGER DEFAULT 0"),
+            ("is_favorite", "INTEGER DEFAULT 0"),
+            ("is_shared_library", "INTEGER DEFAULT 0"),
+            ("clutter_score", "REAL"),
+            ("clutter_label", "TEXT"),
+        ]
+        for col, col_def in migrations:
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {col_def}")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -190,15 +217,24 @@ def delete_project(project_id: str) -> bool:
 
 
 def upsert_photo(photo: dict[str, Any]) -> None:
+    def _opt_bool_int(val: Any) -> int | None:
+        if val is None:
+            return None
+        return 1 if val else 0
+
     with db_session() as conn:
         conn.execute(
             """
             INSERT INTO photos (
                 uuid, filename, taken_at, lat, lon, place_name, width, height, orientation,
-                sharpness, exposure_score, quality_score, is_blurry, embedding, cluster_id, thumb_path, analyzed_at
+                sharpness, exposure_score, quality_score, is_blurry,
+                is_screenshot, is_favorite, is_shared_library, clutter_score, clutter_label,
+                embedding, cluster_id, thumb_path, analyzed_at
             ) VALUES (
                 :uuid, :filename, :taken_at, :lat, :lon, :place_name, :width, :height, :orientation,
-                :sharpness, :exposure_score, :quality_score, :is_blurry, :embedding, :cluster_id, :thumb_path, :analyzed_at
+                :sharpness, :exposure_score, :quality_score, :is_blurry,
+                :is_screenshot, :is_favorite, :is_shared_library, :clutter_score, :clutter_label,
+                :embedding, :cluster_id, :thumb_path, :analyzed_at
             )
             ON CONFLICT(uuid) DO UPDATE SET
                 filename=excluded.filename,
@@ -213,6 +249,11 @@ def upsert_photo(photo: dict[str, Any]) -> None:
                 exposure_score=COALESCE(excluded.exposure_score, photos.exposure_score),
                 quality_score=COALESCE(excluded.quality_score, photos.quality_score),
                 is_blurry=COALESCE(excluded.is_blurry, photos.is_blurry),
+                is_screenshot=COALESCE(excluded.is_screenshot, photos.is_screenshot),
+                is_favorite=COALESCE(excluded.is_favorite, photos.is_favorite),
+                is_shared_library=COALESCE(excluded.is_shared_library, photos.is_shared_library),
+                clutter_score=COALESCE(excluded.clutter_score, photos.clutter_score),
+                clutter_label=COALESCE(excluded.clutter_label, photos.clutter_label),
                 embedding=COALESCE(excluded.embedding, photos.embedding),
                 cluster_id=COALESCE(excluded.cluster_id, photos.cluster_id),
                 thumb_path=COALESCE(excluded.thumb_path, photos.thumb_path),
@@ -231,7 +272,12 @@ def upsert_photo(photo: dict[str, Any]) -> None:
                 "sharpness": photo.get("sharpness"),
                 "exposure_score": photo.get("exposure_score"),
                 "quality_score": photo.get("quality_score"),
-                "is_blurry": 1 if photo.get("is_blurry") else 0 if photo.get("is_blurry") is not None else None,
+                "is_blurry": _opt_bool_int(photo.get("is_blurry")),
+                "is_screenshot": _opt_bool_int(photo.get("is_screenshot")),
+                "is_favorite": _opt_bool_int(photo.get("is_favorite")),
+                "is_shared_library": _opt_bool_int(photo.get("is_shared_library")),
+                "clutter_score": photo.get("clutter_score"),
+                "clutter_label": photo.get("clutter_label"),
                 "embedding": photo.get("embedding"),
                 "cluster_id": photo.get("cluster_id"),
                 "thumb_path": photo.get("thumb_path"),
@@ -346,7 +392,9 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
             rows = conn.execute(
                 """
                 SELECT pp.*, p.filename, p.taken_at, p.lat, p.lon, p.place_name, p.width, p.height, p.orientation,
-                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
+                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry,
+                       p.is_screenshot, p.is_favorite, p.is_shared_library, p.clutter_score, p.clutter_label,
+                       p.cluster_id, p.thumb_path
                 FROM project_photos pp
                 JOIN photos p ON p.uuid = pp.photo_uuid
                 WHERE pp.project_id = ? AND pp.status = ?
@@ -358,7 +406,9 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
             rows = conn.execute(
                 """
                 SELECT pp.*, p.filename, p.taken_at, p.lat, p.lon, p.place_name, p.width, p.height, p.orientation,
-                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry, p.cluster_id, p.thumb_path
+                       p.sharpness, p.exposure_score, p.quality_score, p.is_blurry,
+                       p.is_screenshot, p.is_favorite, p.is_shared_library, p.clutter_score, p.clutter_label,
+                       p.cluster_id, p.thumb_path
                 FROM project_photos pp
                 JOIN photos p ON p.uuid = pp.photo_uuid
                 WHERE pp.project_id = ?
@@ -442,3 +492,116 @@ def set_setting(key: str, value: str | None) -> None:
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (key, value),
             )
+
+
+# ---------- Declutter mode helpers ----------
+
+def set_declutter_status(photo_uuid: str, status: str) -> dict[str, Any] | None:
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO declutter_decisions (photo_uuid, status, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(photo_uuid) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at
+            """,
+            (photo_uuid, status, utc_now()),
+        )
+        row = conn.execute(
+            "SELECT * FROM declutter_decisions WHERE photo_uuid = ?", (photo_uuid,)
+        ).fetchone()
+        return row_to_dict(row)
+
+
+def bulk_set_declutter_status(photo_uuids: list[str], status: str) -> int:
+    if not photo_uuids:
+        return 0
+    now = utc_now()
+    with db_session() as conn:
+        conn.executemany(
+            """
+            INSERT INTO declutter_decisions (photo_uuid, status, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(photo_uuid) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at
+            """,
+            [(u, status, now) for u in photo_uuids],
+        )
+    return len(photo_uuids)
+
+
+def list_declutter_photos(
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    library_filter: str = "both",
+    exclude_favorites: bool = True,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = ["p.analyzed_at IS NOT NULL"]
+    params: list[Any] = []
+    if start_date:
+        clauses.append("p.taken_at >= ?")
+        params.append(start_date[:10] + "T00:00:00")
+    if end_date:
+        clauses.append("p.taken_at <= ?")
+        params.append(end_date[:10] + "T23:59:59.999999")
+    lf = (library_filter or "both").lower()
+    if lf == "personal":
+        clauses.append("COALESCE(p.is_shared_library, 0) = 0")
+    elif lf == "shared":
+        clauses.append("COALESCE(p.is_shared_library, 0) = 1")
+    if exclude_favorites:
+        clauses.append("COALESCE(p.is_favorite, 0) = 0")
+
+    where_sql = " AND ".join(clauses)
+    with db_session() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT p.uuid, p.filename, p.taken_at, p.place_name, p.width, p.height, p.orientation,
+                   p.sharpness, p.exposure_score, p.quality_score, p.is_blurry,
+                   COALESCE(p.is_screenshot, 0) AS is_screenshot,
+                   COALESCE(p.is_favorite, 0) AS is_favorite,
+                   COALESCE(p.is_shared_library, 0) AS is_shared_library,
+                   p.clutter_score, p.clutter_label, p.thumb_path,
+                   COALESCE(dd.status, 'unreviewed') AS status
+            FROM photos p
+            LEFT JOIN declutter_decisions dd ON dd.photo_uuid = p.uuid
+            WHERE {where_sql}
+            ORDER BY COALESCE(p.clutter_score, 0) DESC, p.taken_at DESC
+            """,
+            params,
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]  # type: ignore[return-value]
+
+
+def get_declutter_trash_uuids(
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    library_filter: str = "both",
+) -> list[str]:
+    clauses: list[str] = ["dd.status = 'trash'", "COALESCE(p.is_favorite, 0) = 0"]
+    params: list[Any] = []
+    if start_date:
+        clauses.append("p.taken_at >= ?")
+        params.append(start_date[:10] + "T00:00:00")
+    if end_date:
+        clauses.append("p.taken_at <= ?")
+        params.append(end_date[:10] + "T23:59:59.999999")
+    lf = (library_filter or "both").lower()
+    if lf == "personal":
+        clauses.append("COALESCE(p.is_shared_library, 0) = 0")
+    elif lf == "shared":
+        clauses.append("COALESCE(p.is_shared_library, 0) = 1")
+
+    where_sql = " AND ".join(clauses)
+    with db_session() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT dd.photo_uuid
+            FROM declutter_decisions dd
+            JOIN photos p ON p.uuid = dd.photo_uuid
+            WHERE {where_sql}
+            ORDER BY p.taken_at ASC
+            """,
+            params,
+        ).fetchall()
+        return [r["photo_uuid"] for r in rows]

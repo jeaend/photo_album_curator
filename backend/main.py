@@ -18,18 +18,22 @@ from .analyzer import ClipEmbedder, analyze_photo_file, assign_clusters, cosine_
 from .db import (
     THUMB_DIR,
     assign_project_photo,
+    bulk_set_declutter_status,
     delete_project,
     ensure_app_dirs,
     get_conn,
+    get_declutter_trash_uuids,
     get_photo,
     get_project,
     get_project_photo_uuids,
     get_trip_lookup,
     init_db,
+    list_declutter_photos,
     list_project_photos,
     list_projects,
     row_to_dict,
     get_setting,
+    set_declutter_status,
     set_setting,
     reject_stack_losers,
     set_project_photo_status,
@@ -208,6 +212,11 @@ def _photo_payload(photo: dict[str, Any], project_id: str, *, progress_done: int
         "exposure_score": photo.get("exposure_score"),
         "quality_score": photo.get("quality_score"),
         "is_blurry": bool(photo.get("is_blurry")),
+        "is_screenshot": bool(photo.get("is_screenshot")),
+        "is_favorite": bool(photo.get("is_favorite")),
+        "is_shared_library": bool(photo.get("is_shared_library")),
+        "clutter_score": photo.get("clutter_score"),
+        "clutter_label": photo.get("clutter_label"),
         "orientation": photo.get("orientation"),
         "width": photo.get("width"),
         "height": photo.get("height"),
@@ -414,6 +423,11 @@ def api_get_project_photos(project_id: str, status: str | None = None) -> list[d
             "exposure_score": r.get("exposure_score"),
             "quality_score": r.get("quality_score"),
             "is_blurry": bool(r.get("is_blurry")),
+            "is_screenshot": bool(r.get("is_screenshot")),
+            "is_favorite": bool(r.get("is_favorite")),
+            "is_shared_library": bool(r.get("is_shared_library")),
+            "clutter_score": r.get("clutter_score"),
+            "clutter_label": r.get("clutter_label"),
             "orientation": r.get("orientation"),
             "width": r.get("width"),
             "height": r.get("height"),
@@ -856,6 +870,268 @@ end tell
 def api_reset_export_location() -> dict[str, Any]:
     set_setting("export_base_dir", None)
     return {"base_dir": None, "default_dir": str(EXPORTS_DIR)}
+
+
+# ---------- Declutter mode (separate from photo book projects) ----------
+
+DECLUTTER_ALBUM_NAME = "Curator - To Delete"
+
+
+def _declutter_photo_payload(row: dict[str, Any]) -> dict[str, Any]:
+    uid = row.get("uuid") or row.get("photo_uuid")
+    return {
+        "uuid": uid,
+        "filename": row.get("filename"),
+        "taken_at": row.get("taken_at"),
+        "place_name": row.get("place_name"),
+        "thumb_url": f"/api/photos/{uid}/thumb",
+        "sharpness": row.get("sharpness"),
+        "exposure_score": row.get("exposure_score"),
+        "quality_score": row.get("quality_score"),
+        "is_blurry": bool(row.get("is_blurry")),
+        "is_screenshot": bool(row.get("is_screenshot")),
+        "is_favorite": bool(row.get("is_favorite")),
+        "is_shared_library": bool(row.get("is_shared_library")),
+        "clutter_score": row.get("clutter_score"),
+        "clutter_label": row.get("clutter_label") or ("screenshot" if row.get("is_screenshot") else "photo"),
+        "orientation": row.get("orientation"),
+        "width": row.get("width"),
+        "height": row.get("height"),
+        "status": row.get("status") or "unreviewed",
+    }
+
+
+@app.get("/api/declutter/photos")
+def api_declutter_photos(
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    library: str = Query("both"),
+    include_favorites: bool = Query(False),
+) -> dict[str, Any]:
+    rows = list_declutter_photos(
+        start_date=start_date,
+        end_date=end_date,
+        library_filter=library,
+        exclude_favorites=not include_favorites,
+    )
+    all_trash = get_declutter_trash_uuids()
+    return {
+        "photos": [_declutter_photo_payload(r) for r in rows],
+        "total_staged_all": len(all_trash),
+        "album_name": DECLUTTER_ALBUM_NAME,
+    }
+
+
+@app.patch("/api/declutter/triage")
+def api_declutter_triage(payload: dict[str, Any]) -> dict[str, Any]:
+    photo_uuid = payload.get("uuid") or payload.get("photo_uuid")
+    status = payload.get("status")
+    if not photo_uuid or not status:
+        raise HTTPException(status_code=400, detail="uuid and status are required")
+    if status not in ("keep", "trash", "unreviewed"):
+        raise HTTPException(status_code=400, detail="status must be keep, trash, or unreviewed")
+    row = set_declutter_status(photo_uuid, status)
+    return {
+        "ok": True,
+        "photo_uuid": photo_uuid,
+        "status": status,
+        "row": row,
+        "total_staged_all": len(get_declutter_trash_uuids()),
+    }
+
+
+@app.post("/api/declutter/bulk-triage")
+def api_declutter_bulk_triage(payload: dict[str, Any]) -> dict[str, Any]:
+    uuids = payload.get("uuids") or []
+    status = payload.get("status")
+    if not isinstance(uuids, list) or not status:
+        raise HTTPException(status_code=400, detail="uuids (list) and status are required")
+    if status not in ("keep", "trash", "unreviewed"):
+        raise HTTPException(status_code=400, detail="status must be keep, trash, or unreviewed")
+    clean_uuids = [str(u) for u in uuids if u]
+    updated = bulk_set_declutter_status(clean_uuids, status)
+    return {
+        "ok": True,
+        "updated": updated,
+        "status": status,
+        "total_staged_all": len(get_declutter_trash_uuids()),
+    }
+
+
+@app.post("/api/declutter/sync-photos")
+def api_declutter_sync_photos(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Stage declutter trash photos into a personal Apple Photos album. Never touches videos or deletes files."""
+    payload = payload or {}
+    scope_mode = payload.get("scope", "timeframe")
+    start_date = payload.get("start_date") if scope_mode == "timeframe" else None
+    end_date = payload.get("end_date") if scope_mode == "timeframe" else None
+    library = payload.get("library", "both") if scope_mode == "timeframe" else "both"
+    album_name = str(payload.get("album_name") or DECLUTTER_ALBUM_NAME).strip() or DECLUTTER_ALBUM_NAME
+
+    uuids = get_declutter_trash_uuids(
+        start_date=start_date,
+        end_date=end_date,
+        library_filter=library,
+    )
+    result = sync_album(album_name, uuids, folder_name=None, verify_not_movie=True)
+    result["scope"] = scope_mode
+    return result
+
+
+@app.get("/api/declutter/scan-stream")
+def api_declutter_scan_stream(
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    library: str = Query("both"),
+    include_favorites: bool = Query(False),
+):
+    """Stream still-photo clutter analysis for a timeframe (never touches videos; skips Favorites by default)."""
+    scope = ScopeConfig(
+        start_date=start_date,
+        end_date=end_date,
+        library_filter=library,
+        exclude_favorites=not include_favorites,
+    )
+
+    def generate() -> Generator[str, None, None]:
+        try:
+            yield _sse({
+                "type": "status",
+                "message": f"Scanning still photos ({start_date} to {end_date}) — videos excluded...",
+            })
+            candidates = query_photos(scope)
+            total = len(candidates)
+            yield _sse({
+                "type": "status",
+                "message": f"Found {total} still photo(s) in {start_date} to {end_date}",
+                "total": total,
+            })
+
+            conn = get_conn()
+            try:
+                existing_rows = conn.execute("SELECT * FROM photos").fetchall()
+                existing = {r["uuid"]: dict(r) for r in existing_rows}
+                dd_rows = conn.execute("SELECT photo_uuid, status FROM declutter_decisions").fetchall()
+                existing_decisions = {r["photo_uuid"]: r["status"] for r in dd_rows}
+            finally:
+                conn.close()
+
+            done = 0
+            embedder = None
+            embedder_error = None
+
+            for item in candidates:
+                photo_uuid = item["uuid"]
+                cached = existing.get(photo_uuid)
+                thumb_path = export_thumbnail(photo_uuid)
+                if not thumb_path:
+                    done += 1
+                    yield _sse({
+                        "type": "photo_error",
+                        "uuid": photo_uuid,
+                        "filename": item.get("filename"),
+                        "message": "Thumbnail not available (cloud-only asset)",
+                        "progress": {"done": done, "total": total},
+                    })
+                    continue
+
+                if cached and cached.get("analyzed_at"):
+                    analysis = {
+                        "sharpness": cached.get("sharpness"),
+                        "exposure_score": cached.get("exposure_score"),
+                        "quality_score": cached.get("quality_score"),
+                        "is_blurry": bool(cached.get("is_blurry")),
+                        "width": cached.get("width") or item.get("width"),
+                        "height": cached.get("height") or item.get("height"),
+                        "orientation": cached.get("orientation") or item.get("orientation"),
+                    }
+                    embedding_vec = _load_embedding_for_photo(cached)
+                else:
+                    try:
+                        analysis = analyze_photo_file(thumb_path)
+                    except Exception:
+                        analysis = {
+                            "sharpness": None,
+                            "exposure_score": None,
+                            "quality_score": 0.0,
+                            "is_blurry": False,
+                            "width": item.get("width"),
+                            "height": item.get("height"),
+                            "orientation": item.get("orientation"),
+                        }
+                    embedding_vec = None
+                    try:
+                        if embedder is None:
+                            embedder = get_embedder()
+                        embedding_vec = embedder.embed_image(thumb_path)
+                    except Exception as e:
+                        embedder_error = str(e)
+                        embedding_vec = None
+
+                is_ss = bool(item.get("is_screenshot"))
+                is_blur = bool(analysis.get("is_blurry"))
+                if cached and cached.get("clutter_score") is not None and not is_ss:
+                    clutter = {
+                        "clutter_score": cached.get("clutter_score"),
+                        "clutter_label": cached.get("clutter_label") or "photo",
+                    }
+                else:
+                    try:
+                        if is_ss:
+                            clutter = {"clutter_score": 96.0, "clutter_label": "screenshot"}
+                        else:
+                            if embedder is None:
+                                embedder = get_embedder()
+                            if embedding_vec is None:
+                                embedding_vec = embedder.embed_image(thumb_path)
+                            clutter = embedder.score_clutter(
+                                embedding_vec,
+                                is_screenshot=is_ss,
+                                is_blurry=is_blur,
+                            )
+                    except Exception as e:
+                        embedder_error = str(e)
+                        clutter = {
+                            "clutter_score": 68.0 if is_blur else 15.0,
+                            "clutter_label": "blurry" if is_blur else "photo",
+                        }
+
+                photo_record: dict[str, Any] = {
+                    **item,
+                    **analysis,
+                    **clutter,
+                    "thumb_path": thumb_path,
+                    "analyzed_at": (cached or {}).get("analyzed_at") or utc_now(),
+                }
+                if embedding_vec is not None:
+                    photo_record["embedding"] = ClipEmbedder.to_blob(embedding_vec)
+                elif cached and cached.get("embedding"):
+                    photo_record["embedding"] = cached.get("embedding")
+
+                upsert_photo(photo_record)
+                photo_record["status"] = existing_decisions.get(photo_uuid, "unreviewed")
+
+                done += 1
+                payload = _declutter_photo_payload(photo_record)
+                payload["type"] = "declutter_photo"
+                payload["progress"] = {"done": done, "total": total}
+                yield _sse(payload)
+
+            yield _sse({
+                "type": "complete",
+                "total": total,
+                "analyzed": done,
+                "embedder_error": embedder_error,
+                "total_staged_all": len(get_declutter_trash_uuids()),
+            })
+        except Exception as e:
+            yield _sse({"type": "error", "message": str(e)})
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
 
 
 # Convenience: serve frontend assets if any are added later
