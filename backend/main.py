@@ -1223,6 +1223,8 @@ def api_declutter_sync_photos(payload: dict[str, Any] | None = None) -> dict[str
     if later_res.get("added_uuids"):
         mark_declutter_synced(later_res["added_uuids"], "later")
     skipped_movies = int(trash_res.get("skipped_movies") or 0) + int(later_res.get("skipped_movies") or 0)
+    skipped_unavailable = int(trash_res.get("skipped_unavailable") or 0) + int(later_res.get("skipped_unavailable") or 0)
+    not_found = len(trash_res.get("not_found_uuids") or []) + len(later_res.get("not_found_uuids") or [])
     return {
         "ok": True,
         "scope": scope_mode,
@@ -1234,6 +1236,8 @@ def api_declutter_sync_photos(payload: dict[str, Any] | None = None) -> dict[str
         "trash_album": trash_album,
         "later_album": later_album,
         "skipped_movies": skipped_movies,
+        "skipped_unavailable": skipped_unavailable,
+        "not_found": not_found,
         **_declutter_pending_counts(),
     }
 

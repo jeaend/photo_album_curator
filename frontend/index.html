@@ -2588,7 +2588,12 @@
         if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
         let msg = parts.length
           ? `Synced ${parts.join(' and ')} in Apple Photos.`
-          : 'All staged photos are already synced to Apple Photos.';
+          : ((res.skipped_unavailable || res.not_found)
+            ? `Skipped ${(res.skipped_unavailable || 0) + (res.not_found || 0)} item(s) not in your Apple Photos library (e.g. unsaved Shared with You / Messages or already deleted) — click Refresh from Photos to clean them up.`
+            : 'All staged photos are already synced to Apple Photos.');
+        if (parts.length && (res.skipped_unavailable || res.not_found)) {
+          msg += ` (${(res.skipped_unavailable || 0) + (res.not_found || 0)} item(s) not in library skipped)`;
+        }
         if (res.skipped_movies) msg += ` (${res.skipped_movies} video(s) safely skipped)`;
         $('dScanStatus').textContent = msg;
       } catch (err) {

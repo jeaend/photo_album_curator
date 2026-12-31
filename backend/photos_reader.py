@@ -136,6 +136,22 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
     }
 
 
+def _is_excluded_photo(p: Any) -> bool:
+    """Exclude videos, trashed/hidden items, and unsaved 'Shared with You' (Messages) syndicated items."""
+    if (
+        getattr(p, "ismovie", False)
+        or not getattr(p, "isphoto", True)
+        or getattr(p, "intrash", False)
+        or getattr(p, "hidden", False)
+    ):
+        return True
+    # Unsaved "Shared with You" (Messages) assets are not in the Apple Photos library
+    # and cannot be added to albums or deleted via Apple Photos.
+    if getattr(p, "syndicated", False) and not getattr(p, "saved_to_library", False):
+        return True
+    return False
+
+
 def query_photos(scope: ScopeConfig, *, active_uuids_out: set[str] | None = None) -> list[dict[str, Any]]:
     """Query Apple Photos via osxphotos and apply scope filters. Never includes videos."""
     db = get_photosdb()
@@ -169,13 +185,8 @@ def query_photos(scope: ScopeConfig, *, active_uuids_out: set[str] | None = None
     lib_filter = (scope.library_filter or "both").lower()
     out: list[dict[str, Any]] = []
     for p in photos:
-        # Double-check: never include videos, hidden photos, or already-trashed items.
-        if (
-            getattr(p, "ismovie", False)
-            or not getattr(p, "isphoto", True)
-            or getattr(p, "intrash", False)
-            or getattr(p, "hidden", False)
-        ):
+        # Double-check: never include videos, hidden/trashed photos, or unsaved Messages syndicated items.
+        if _is_excluded_photo(p):
             continue
         if active_uuids_out is not None:
             p_uid = getattr(p, "uuid", None)
@@ -245,12 +256,7 @@ def get_active_photo_uuids(
     fresh_paths: dict[str, str] = {}
     db = get_photosdb()
     for info in db.photos(images=True, movies=False):
-        if (
-            getattr(info, "ismovie", False)
-            or not getattr(info, "isphoto", True)
-            or getattr(info, "intrash", False)
-            or getattr(info, "hidden", False)
-        ):
+        if _is_excluded_photo(info):
             continue
         uid = getattr(info, "uuid", None)
         if not uid:

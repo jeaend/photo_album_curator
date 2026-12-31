@@ -564,8 +564,9 @@ def sync_album(
 ) -> dict[str, object]:
     """Create/update a real Apple Photos album by UUID. Returns summary."""
     skipped_movies = 0
+    skipped_unavailable = 0
     if verify_not_movie and uuids:
-        # HARD GUARDRAIL: Never add videos (or already-trashed items) to cleanup/staging albums.
+        # HARD GUARDRAIL: Never add videos, hidden/trashed items, or unsaved syndicated items.
         import osxphotos  # type: ignore
 
         db = osxphotos.PhotosDB()
@@ -573,7 +574,13 @@ def sync_album(
         safe_uuids: list[str] = []
         for u in uuids:
             info = by_uuid.get(u)
-            if info is None or getattr(info, "intrash", False) or getattr(info, "hidden", False):
+            if (
+                info is None
+                or getattr(info, "intrash", False)
+                or getattr(info, "hidden", False)
+                or (getattr(info, "syndicated", False) and not getattr(info, "saved_to_library", False))
+            ):
+                skipped_unavailable += 1
                 continue
             if getattr(info, "ismovie", False) or not getattr(info, "isphoto", True):
                 skipped_movies += 1
@@ -587,9 +594,12 @@ def sync_album(
             "folder": folder_name,
             "requested": 0,
             "added_reported": 0,
+            "added_uuids": [],
+            "not_found_uuids": [],
             "synced": 0,
             "skipped": True,
             "skipped_movies": skipped_movies,
+            "skipped_unavailable": skipped_unavailable,
         }
 
     album = _quote_applescript_string(album_name)
@@ -662,13 +672,17 @@ def sync_album(
             added_uuids.extend(chunk_added)
             total_added += len(chunk_added)
 
+    added_set = set(added_uuids)
+    not_found_uuids = [u for u in uuids if u not in added_set]
     return {
         "album": album_name,
         "folder": folder_name,
         "requested": len(uuids),
         "added_reported": total_added,
         "added_uuids": added_uuids,
+        "not_found_uuids": not_found_uuids,
         "skipped_movies": skipped_movies,
+        "skipped_unavailable": skipped_unavailable,
         "stdout": last_out,
         "stderr": last_err,
     }
