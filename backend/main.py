@@ -5,6 +5,8 @@ import json
 import queue
 import subprocess
 import threading
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -19,32 +21,50 @@ from .db import (
     THUMB_DIR,
     assign_project_photo,
     bulk_set_declutter_status,
+    delete_photos_by_uuids,
     delete_project,
     ensure_app_dirs,
     get_conn,
+    get_declutter_later_uuids,
     get_declutter_trash_uuids,
+    get_declutter_year_summary,
     get_photo,
     get_project,
     get_project_photo_uuids,
     get_trip_lookup,
     init_db,
+    list_cached_photo_uuids,
     list_declutter_photos,
     list_project_photos,
     list_projects,
+    mark_declutter_synced,
+    mark_project_photos_synced,
+    reconcile_removed_from_declutter_albums,
+    record_declutter_scanned_range,
     row_to_dict,
     get_setting,
+    set_declutter_stack_winner,
     set_declutter_status,
     set_setting,
     reject_stack_losers,
     set_project_photo_status,
     set_stack_winner,
+    trash_declutter_stack_losers,
     update_project_targets,
     upsert_photo,
     upsert_project,
     utc_now,
 )
-from .photos_reader import ScopeConfig, ensure_thumb_path, export_thumbnail, query_photos
-from .photos_sync import export_photos_to_folder, sync_album
+from .photos_reader import (
+    ScopeConfig,
+    ensure_preview_path,
+    ensure_thumb_path,
+    export_preview,
+    export_thumbnail,
+    get_active_photo_uuids,
+    query_photos,
+)
+from .photos_sync import album_exists, export_photos_to_folder, sync_album
 from .recommender import recommend_print_target, trip_days, yearly_balance_summary
 from .trip_discovery import discover_trips_for_year
 
@@ -303,6 +323,87 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/geocode")
+def api_geocode(q: str = Query(..., min_length=1)) -> dict[str, Any]:
+    """Search cities/places by name (checks local cached photo places first, then OpenStreetMap Nominatim)."""
+    query = q.strip()
+    if not query:
+        return {"query": "", "results": []}
+
+    results: list[dict[str, Any]] = []
+
+    def _is_near_existing(lat: float, lon: float) -> bool:
+        for r in results:
+            if abs(r["lat"] - lat) < 0.05 and abs(r["lon"] - lon) < 0.05:
+                return True
+        return False
+
+    # 1. Local cached photo places (instant & offline)
+    try:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                """
+                SELECT place_name, AVG(lat) AS lat, AVG(lon) AS lon, COUNT(*) AS cnt
+                FROM photos
+                WHERE lat IS NOT NULL AND lon IS NOT NULL AND place_name IS NOT NULL
+                  AND LOWER(place_name) LIKE ?
+                GROUP BY place_name
+                ORDER BY cnt DESC
+                LIMIT 4
+                """,
+                (f"%{query.lower()}%",),
+            ).fetchall()
+        finally:
+            conn.close()
+        for r in rows:
+            lat, lon = round(float(r["lat"]), 4), round(float(r["lon"]), 4)
+            if not _is_near_existing(lat, lon):
+                results.append({
+                    "label": r["place_name"],
+                    "lat": lat,
+                    "lon": lon,
+                    "source": "library",
+                })
+    except Exception:
+        pass
+
+    # 2. Worldwide city/place search via OpenStreetMap Nominatim (only sends the typed city name)
+    try:
+        params = urllib.parse.urlencode({
+            "q": query,
+            "format": "json",
+            "limit": 6,
+            "addressdetails": 0,
+        })
+        url = f"https://nominatim.openstreetmap.org/search?{params}"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "PhotoBookCurator/0.1 (local macOS app)"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for item in data if isinstance(data, list) else []:
+            try:
+                lat = round(float(item["lat"]), 4)
+                lon = round(float(item["lon"]), 4)
+            except Exception:
+                continue
+            label = str(item.get("display_name") or "").strip()
+            if not label or _is_near_existing(lat, lon):
+                continue
+            results.append({
+                "label": label,
+                "lat": lat,
+                "lon": lon,
+                "source": "osm",
+            })
+    except Exception:
+        pass
+
+    return {"query": query, "results": results[:8]}
+
+
 @app.get("/api/projects")
 def api_list_projects() -> list[dict[str, Any]]:
     return list_projects()
@@ -434,6 +535,7 @@ def api_get_project_photos(project_id: str, status: str | None = None) -> list[d
             "cluster_id": r.get("cluster_id"),
             "is_stack_winner": bool(r.get("is_stack_winner")),
             "status": r.get("status"),
+            "synced_status": r.get("synced_status"),
             "source": r.get("source"),
         })
     return out
@@ -460,7 +562,8 @@ def api_triage(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if status not in ("keep", "maybe", "reject", "unreviewed"):
         raise HTTPException(status_code=400, detail="invalid status")
     row = set_project_photo_status(project_id, photo_uuid, status)
-    rejected_losers = reject_stack_losers(project_id, photo_uuid) if status in ("keep", "maybe", "reject") else []
+    auto_reject = payload.get("auto_reject_losers", True)
+    rejected_losers = reject_stack_losers(project_id, photo_uuid) if (auto_reject and status in ("keep", "maybe", "reject")) else []
     return {
         "ok": True,
         "project_id": project_id,
@@ -508,12 +611,22 @@ def api_sync_photos(project_id: str, payload: dict[str, Any] | None = None) -> d
         raise HTTPException(status_code=404, detail="Project not found")
     payload = payload or {}
     status_filter = payload.get("status", "keep")
-    uuids = get_project_photo_uuids(project_id, status=status_filter)
     album_name = payload.get("album_name") or _project_album_name(project)
     folder_name = payload.get("folder_name") or _project_year(project)
+    force = bool(payload.get("force", False))
+
+    # If the album already exists in Photos, only sync newly decided items (preserves manual removals in Photos).
+    # If the album does not exist yet (or was deleted in Photos), rebuild it with all kept photos.
+    exists = False if force else album_exists(album_name, folder_name=folder_name)
+    uuids = get_project_photo_uuids(project_id, status=status_filter, unsynced_only=exists)
     result = sync_album(album_name, uuids, folder_name=folder_name)
+    added_uuids = result.get("added_uuids") or []
+    if added_uuids:
+        mark_project_photos_synced(project_id, added_uuids, status_filter)
     result["project_id"] = project_id
     result["status_filter"] = status_filter
+    result["rebuilt"] = not exists
+    result["already_synced"] = exists and len(uuids) == 0
     return result
 
 
@@ -599,6 +712,25 @@ def api_photo_thumb(photo_uuid: str) -> FileResponse:
     return FileResponse(str(thumb), media_type="image/jpeg")
 
 
+@app.get("/api/photos/{photo_uuid}/preview")
+def api_photo_preview(photo_uuid: str) -> FileResponse:
+    preview = ensure_preview_path(photo_uuid)
+    if not preview.exists():
+        path = export_preview(photo_uuid)
+        if path and Path(path).exists():
+            preview = Path(path)
+        else:
+            # Graceful fallback to cached thumbnail if original isn't locally available
+            thumb = ensure_thumb_path(photo_uuid)
+            if not thumb.exists():
+                tpath = export_thumbnail(photo_uuid)
+                if not tpath or not Path(tpath).exists():
+                    raise HTTPException(status_code=404, detail="Preview not available")
+                thumb = Path(tpath)
+            return FileResponse(str(thumb), media_type="image/jpeg")
+    return FileResponse(str(preview), media_type="image/jpeg")
+
+
 @app.get("/api/scan-stream")
 def api_scan_stream(
     project_id: str = Query(...),
@@ -626,7 +758,12 @@ def api_scan_stream(
     def generate() -> Generator[str, None, None]:
         try:
             yield _sse({"type": "status", "message": "Querying Apple Photos library...", "project_id": project_id})
-            candidates = query_photos(scope)
+            active_uuids: set[str] = set()
+            candidates = query_photos(scope, active_uuids_out=active_uuids)
+            if active_uuids:
+                stale = [u for u in list_cached_photo_uuids() if u not in active_uuids]
+                if stale:
+                    delete_photos_by_uuids(stale)
             total = len(candidates)
             if project.get("type") == "yearly" and scope.exclude_date_ranges:
                 yield _sse({"type": "status", "message": f"Found {total} photos in scope (excluding {len(scope.exclude_date_ranges)} trip date range(s) from projects, exports & Photos)", "total": total})
@@ -875,6 +1012,7 @@ def api_reset_export_location() -> dict[str, Any]:
 # ---------- Declutter mode (separate from photo book projects) ----------
 
 DECLUTTER_ALBUM_NAME = "Curator - To Delete"
+DECLUTTER_LATER_ALBUM_NAME = "Curator - Save for Later"
 
 
 def _declutter_photo_payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -894,10 +1032,36 @@ def _declutter_photo_payload(row: dict[str, Any]) -> dict[str, Any]:
         "is_shared_library": bool(row.get("is_shared_library")),
         "clutter_score": row.get("clutter_score"),
         "clutter_label": row.get("clutter_label") or ("screenshot" if row.get("is_screenshot") else "photo"),
+        "cluster_id": row.get("cluster_id"),
+        "is_stack_winner": bool(row.get("is_stack_winner", True)),
+        "stack_size": int(row.get("stack_size") or 1),
         "orientation": row.get("orientation"),
         "width": row.get("width"),
         "height": row.get("height"),
         "status": row.get("status") or "unreviewed",
+    }
+
+
+def _declutter_pending_counts() -> dict[str, int]:
+    pending_trash = len(get_declutter_trash_uuids(unsynced_only=True))
+    pending_later = len(get_declutter_later_uuids(unsynced_only=True))
+    return {
+        "total_staged_all": pending_trash,
+        "total_later_all": pending_later,
+        "pending_sync_all": pending_trash + pending_later,
+    }
+
+
+@app.get("/api/declutter/year-summary")
+def api_declutter_year_summary(year: str = Query(...)) -> dict[str, Any]:
+    if len(year) != 4 or not year.isdigit():
+        raise HTTPException(status_code=400, detail="year must be a 4-digit year")
+    summary = get_declutter_year_summary(year)
+    return {
+        "year": year,
+        "months": summary["months"],
+        "weeks": summary["weeks"],
+        "scanned_ranges": summary["scanned_ranges"],
     }
 
 
@@ -914,11 +1078,11 @@ def api_declutter_photos(
         library_filter=library,
         exclude_favorites=not include_favorites,
     )
-    all_trash = get_declutter_trash_uuids()
     return {
         "photos": [_declutter_photo_payload(r) for r in rows],
-        "total_staged_all": len(all_trash),
+        **_declutter_pending_counts(),
         "album_name": DECLUTTER_ALBUM_NAME,
+        "later_album_name": DECLUTTER_LATER_ALBUM_NAME,
     }
 
 
@@ -928,15 +1092,34 @@ def api_declutter_triage(payload: dict[str, Any]) -> dict[str, Any]:
     status = payload.get("status")
     if not photo_uuid or not status:
         raise HTTPException(status_code=400, detail="uuid and status are required")
-    if status not in ("keep", "trash", "unreviewed"):
-        raise HTTPException(status_code=400, detail="status must be keep, trash, or unreviewed")
+    if status not in ("keep", "trash", "later", "unreviewed"):
+        raise HTTPException(status_code=400, detail="status must be keep, trash, later, or unreviewed")
     row = set_declutter_status(photo_uuid, status)
+    auto_trash = payload.get("auto_reject_losers", True)
+    trashed_losers = trash_declutter_stack_losers(photo_uuid) if (auto_trash and status in ("keep", "later", "trash")) else []
     return {
         "ok": True,
         "photo_uuid": photo_uuid,
         "status": status,
         "row": row,
-        "total_staged_all": len(get_declutter_trash_uuids()),
+        "trashed_stack_losers": trashed_losers,
+        **_declutter_pending_counts(),
+    }
+
+
+@app.post("/api/declutter/stack-winner")
+def api_declutter_stack_winner(payload: dict[str, Any]) -> dict[str, Any]:
+    cluster_id = payload.get("cluster_id")
+    winner_uuid = payload.get("winner_uuid") or payload.get("uuid")
+    if not cluster_id or not winner_uuid:
+        raise HTTPException(status_code=400, detail="cluster_id and winner_uuid are required")
+    trashed_losers = set_declutter_stack_winner(cluster_id, winner_uuid)
+    return {
+        "ok": True,
+        "cluster_id": cluster_id,
+        "winner_uuid": winner_uuid,
+        "trashed_stack_losers": trashed_losers,
+        **_declutter_pending_counts(),
     }
 
 
@@ -946,36 +1129,113 @@ def api_declutter_bulk_triage(payload: dict[str, Any]) -> dict[str, Any]:
     status = payload.get("status")
     if not isinstance(uuids, list) or not status:
         raise HTTPException(status_code=400, detail="uuids (list) and status are required")
-    if status not in ("keep", "trash", "unreviewed"):
-        raise HTTPException(status_code=400, detail="status must be keep, trash, or unreviewed")
+    if status not in ("keep", "trash", "later", "unreviewed"):
+        raise HTTPException(status_code=400, detail="status must be keep, trash, later, or unreviewed")
     clean_uuids = [str(u) for u in uuids if u]
     updated = bulk_set_declutter_status(clean_uuids, status)
     return {
         "ok": True,
         "updated": updated,
         "status": status,
-        "total_staged_all": len(get_declutter_trash_uuids()),
+        **_declutter_pending_counts(),
+    }
+
+
+@app.post("/api/photos/prune-deleted")
+def api_prune_deleted_photos() -> dict[str, Any]:
+    """Sync deletions and manual album removals from Apple Photos back into local cache & Declutter."""
+    cached = list_cached_photo_uuids()
+    if not cached:
+        return {
+            "ok": True,
+            "removed": 0,
+            "rescued_from_trash": 0,
+            "resolved_from_later": 0,
+            "remaining": 0,
+            "total_staged_all": 0,
+            "total_later_all": 0,
+            "pending_sync_all": 0,
+        }
+    active, album_members = get_active_photo_uuids(
+        album_names_to_inspect=[DECLUTTER_ALBUM_NAME, DECLUTTER_LATER_ALBUM_NAME]
+    )
+    stale = [u for u in cached if u not in active]
+    removed = delete_photos_by_uuids(stale) if stale else 0
+    reconciled = reconcile_removed_from_declutter_albums(
+        trash_album_uuids=album_members.get(DECLUTTER_ALBUM_NAME, set()),
+        later_album_uuids=album_members.get(DECLUTTER_LATER_ALBUM_NAME, set()),
+    )
+    return {
+        "ok": True,
+        "removed": removed,
+        "rescued_from_trash": reconciled["rescued_from_trash"],
+        "resolved_from_later": reconciled["resolved_from_later"],
+        "remaining": max(0, len(cached) - removed),
+        **_declutter_pending_counts(),
     }
 
 
 @app.post("/api/declutter/sync-photos")
 def api_declutter_sync_photos(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Stage declutter trash photos into a personal Apple Photos album. Never touches videos or deletes files."""
+    """Stage unsynced declutter trash and/or save-for-later photos into personal Apple Photos albums. Never touches videos."""
     payload = payload or {}
-    scope_mode = payload.get("scope", "timeframe")
+    target = str(payload.get("target") or "both").strip().lower()
+    if target not in ("both", "trash", "later"):
+        raise HTTPException(status_code=400, detail="target must be 'both', 'trash', or 'later'")
+    scope_mode = payload.get("scope", "all")
     start_date = payload.get("start_date") if scope_mode == "timeframe" else None
     end_date = payload.get("end_date") if scope_mode == "timeframe" else None
     library = payload.get("library", "both") if scope_mode == "timeframe" else "both"
-    album_name = str(payload.get("album_name") or DECLUTTER_ALBUM_NAME).strip() or DECLUTTER_ALBUM_NAME
+    unsynced_only = bool(payload.get("unsynced_only", True))
 
-    uuids = get_declutter_trash_uuids(
-        start_date=start_date,
-        end_date=end_date,
-        library_filter=library,
-    )
-    result = sync_album(album_name, uuids, folder_name=None, verify_not_movie=True)
-    result["scope"] = scope_mode
-    return result
+    trash_album = str(payload.get("trash_album_name") or payload.get("album_name") or DECLUTTER_ALBUM_NAME).strip() or DECLUTTER_ALBUM_NAME
+    later_album = str(payload.get("later_album_name") or DECLUTTER_LATER_ALBUM_NAME).strip() or DECLUTTER_LATER_ALBUM_NAME
+
+    if target == "trash":
+        uuids = get_declutter_trash_uuids(start_date=start_date, end_date=end_date, library_filter=library, unsynced_only=unsynced_only)
+        result = sync_album(trash_album, uuids, folder_name=None, verify_not_movie=True)
+        added_uuids = result.get("added_uuids") or []
+        if added_uuids:
+            mark_declutter_synced(added_uuids, "trash")
+        result["scope"] = scope_mode
+        result["target"] = target
+        result.update(_declutter_pending_counts())
+        return result
+
+    if target == "later":
+        uuids = get_declutter_later_uuids(start_date=start_date, end_date=end_date, library_filter=library, unsynced_only=unsynced_only)
+        result = sync_album(later_album, uuids, folder_name=None, verify_not_movie=True)
+        added_uuids = result.get("added_uuids") or []
+        if added_uuids:
+            mark_declutter_synced(added_uuids, "later")
+        result["scope"] = scope_mode
+        result["target"] = target
+        result.update(_declutter_pending_counts())
+        return result
+
+    # target == "both": sync both albums in one request
+    trash_uuids = get_declutter_trash_uuids(start_date=start_date, end_date=end_date, library_filter=library, unsynced_only=unsynced_only)
+    later_uuids = get_declutter_later_uuids(start_date=start_date, end_date=end_date, library_filter=library, unsynced_only=unsynced_only)
+    trash_res = sync_album(trash_album, trash_uuids, folder_name=None, verify_not_movie=True)
+    later_res = sync_album(later_album, later_uuids, folder_name=None, verify_not_movie=True)
+    if trash_res.get("added_uuids"):
+        mark_declutter_synced(trash_res["added_uuids"], "trash")
+    if later_res.get("added_uuids"):
+        mark_declutter_synced(later_res["added_uuids"], "later")
+    skipped_movies = int(trash_res.get("skipped_movies") or 0) + int(later_res.get("skipped_movies") or 0)
+    return {
+        "ok": True,
+        "scope": scope_mode,
+        "target": "both",
+        "trash": trash_res,
+        "later": later_res,
+        "trash_added": int(trash_res.get("added_reported") or 0),
+        "later_added": int(later_res.get("added_reported") or 0),
+        "trash_album": trash_album,
+        "later_album": later_album,
+        "skipped_movies": skipped_movies,
+        **_declutter_pending_counts(),
+    }
 
 
 @app.get("/api/declutter/scan-stream")
@@ -999,22 +1259,69 @@ def api_declutter_scan_stream(
                 "type": "status",
                 "message": f"Scanning still photos ({start_date} to {end_date}) — videos excluded...",
             })
-            candidates = query_photos(scope)
+            active_uuids: set[str] = set()
+            candidates = query_photos(scope, active_uuids_out=active_uuids)
+            pruned_count = 0
+            if active_uuids:
+                stale = [u for u in list_cached_photo_uuids() if u not in active_uuids]
+                if stale:
+                    pruned_count = delete_photos_by_uuids(stale)
             total = len(candidates)
+            msg = f"Found {total} still photo(s) in {start_date} to {end_date}"
+            if pruned_count:
+                msg += f" (pruned {pruned_count} deleted from Apple Photos)"
             yield _sse({
                 "type": "status",
-                "message": f"Found {total} still photo(s) in {start_date} to {end_date}",
+                "message": msg,
                 "total": total,
+                "pruned": pruned_count,
             })
 
             conn = get_conn()
             try:
                 existing_rows = conn.execute("SELECT * FROM photos").fetchall()
                 existing = {r["uuid"]: dict(r) for r in existing_rows}
-                dd_rows = conn.execute("SELECT photo_uuid, status FROM declutter_decisions").fetchall()
-                existing_decisions = {r["photo_uuid"]: r["status"] for r in dd_rows}
+                dd_rows = conn.execute("SELECT photo_uuid, status, is_stack_winner FROM declutter_decisions").fetchall()
+                existing_decisions = {r["photo_uuid"]: dict(r) for r in dd_rows}
             finally:
                 conn.close()
+
+            clusters: list[dict[str, Any]] = []
+            clusters_by_id: dict[str, dict[str, Any]] = {}
+
+            def _seed_declutter_cluster(row: dict[str, Any]) -> None:
+                cid = row.get("cluster_id")
+                if not cid:
+                    return
+                emb = _load_embedding_for_photo(row)
+                ts = _parse_iso(row.get("taken_at"))
+                member = {
+                    "uuid": row.get("uuid"),
+                    "taken_at": row.get("taken_at"),
+                    "quality_score": row.get("quality_score"),
+                    "sharpness": row.get("sharpness"),
+                    "embedding_vec": emb,
+                }
+                if cid in clusters_by_id:
+                    c = clusters_by_id[cid]
+                    if not any(m["uuid"] == member["uuid"] for m in c["members"]):
+                        c["members"].append(member)
+                    return
+                cluster = {
+                    "id": cid,
+                    "members": [member],
+                    "rep_embedding": emb,
+                    "rep_time": ts,
+                    "winner_uuid": row.get("uuid"),
+                }
+                clusters.append(cluster)
+                clusters_by_id[cid] = cluster
+
+            # Seed clusters from already-clustered candidate photos so duplicate stacks stay stable
+            for item in candidates:
+                row = existing.get(item["uuid"])
+                if row and row.get("cluster_id") and row.get("embedding"):
+                    _seed_declutter_cluster(row)
 
             done = 0
             embedder = None
@@ -1096,6 +1403,15 @@ def api_declutter_scan_stream(
                             "clutter_label": "blurry" if is_blur else "photo",
                         }
 
+                # Ensure screenshots still have an embedding for near-duplicate clustering
+                if embedding_vec is None and not (cached and cached.get("embedding")):
+                    try:
+                        if embedder is None:
+                            embedder = get_embedder()
+                        embedding_vec = embedder.embed_image(thumb_path)
+                    except Exception as e:
+                        embedder_error = str(e)
+
                 photo_record: dict[str, Any] = {
                     **item,
                     **analysis,
@@ -1105,24 +1421,50 @@ def api_declutter_scan_stream(
                 }
                 if embedding_vec is not None:
                     photo_record["embedding"] = ClipEmbedder.to_blob(embedding_vec)
+                    photo_record["embedding_vec"] = embedding_vec
                 elif cached and cached.get("embedding"):
                     photo_record["embedding"] = cached.get("embedding")
+                    photo_record["embedding_vec"] = _load_embedding_for_photo(cached)
+
+                # Reuse existing cluster_id if already seeded, otherwise run incremental duplicate clustering
+                replaces_winner = None
+                if cached and cached.get("cluster_id") and cached["cluster_id"] in clusters_by_id:
+                    cid = cached["cluster_id"]
+                    c = clusters_by_id[cid]
+                    photo_record["cluster_id"] = cid
+                    winner = max(c["members"], key=lambda p: (p.get("quality_score") or 0.0, p.get("sharpness") or 0.0))
+                    c["winner_uuid"] = winner["uuid"]
+                    photo_record["is_stack_winner"] = 1 if photo_uuid == winner["uuid"] else 0
+                    photo_record["stack_size"] = len(c["members"])
+                else:
+                    replaces_winner = _cluster_incremental(photo_record, clusters)
+                    cid = photo_record.get("cluster_id")
+                    if cid and cid not in clusters_by_id:
+                        clusters_by_id[cid] = clusters[-1]
+                    photo_record["stack_size"] = len(clusters_by_id[cid]["members"]) if cid in clusters_by_id else 1
+
+                # Respect explicit manual winner override from declutter_decisions if present
+                dd_row = existing_decisions.get(photo_uuid) or {}
+                if dd_row.get("is_stack_winner") == 1:
+                    photo_record["is_stack_winner"] = 1
 
                 upsert_photo(photo_record)
-                photo_record["status"] = existing_decisions.get(photo_uuid, "unreviewed")
+                photo_record["status"] = dd_row.get("status") or "unreviewed"
 
                 done += 1
                 payload = _declutter_photo_payload(photo_record)
                 payload["type"] = "declutter_photo"
+                payload["replaces_winner_uuid"] = replaces_winner
                 payload["progress"] = {"done": done, "total": total}
                 yield _sse(payload)
 
+            record_declutter_scanned_range(start_date, end_date)
             yield _sse({
                 "type": "complete",
                 "total": total,
                 "analyzed": done,
                 "embedder_error": embedder_error,
-                "total_staged_all": len(get_declutter_trash_uuids()),
+                **_declutter_pending_counts(),
             })
         except Exception as e:
             yield _sse({"type": "error", "message": str(e)})

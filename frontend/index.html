@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Photo Book Curator</title>
+  <title>Photo Curator</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     :root { color-scheme: light; }
@@ -33,33 +33,42 @@
 </head>
 <body class="min-h-screen">
   <div class="max-w-[1800px] mx-auto p-4 md:p-6">
-    <header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between mb-5">
-      <div>
-        <div class="text-xs uppercase tracking-[0.18em] text-gray-500 mb-1">Local / Private / Apple Photos</div>
-        <h1 class="text-3xl md:text-4xl font-semibold tracking-tight">Photo Book Curator</h1>
-        <p class="text-sm text-gray-600 mt-2 max-w-3xl">Score, group, and triage photos locally. Builds real Apple Photos albums and export folders using <span class="font-mono">&lt;year&gt;/&lt;album_name&gt;</span>.</p>
+    <header class="mb-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-1.5">
+        <div>
+          <div class="text-xs uppercase tracking-[0.18em] text-gray-500">Local / Private / Apple Photos</div>
+          <h1 class="text-2xl md:text-3xl font-semibold tracking-tight">Photo Curator</h1>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="inline-flex items-center rounded-xl border bg-white p-1 shadow-sm" aria-label="Selected year">
+            <button id="yearPrevBtn" type="button" class="px-2 py-1.5 rounded-lg text-xs text-gray-600 hover:bg-gray-100" title="Previous year">◀</button>
+            <select id="globalYearSelect" aria-label="Year" class="bg-transparent px-1.5 py-1 text-sm font-semibold text-gray-900 focus:outline-none cursor-pointer"></select>
+            <button id="yearNextBtn" type="button" class="px-2 py-1.5 rounded-lg text-xs text-gray-600 hover:bg-gray-100" title="Next year">▶</button>
+          </div>
+          <div class="inline-flex rounded-xl border bg-white p-1 shadow-sm" role="tablist" aria-label="Workspace mode">
+            <button id="modeBooksBtn" class="px-4 py-2 rounded-lg text-sm font-semibold bg-gray-900 text-white shadow-sm transition-colors">Photo Books</button>
+            <button id="modeDeclutterBtn" class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 hover:bg-gray-100 transition-colors">Declutter</button>
+          </div>
+        </div>
       </div>
-      <div class="flex flex-wrap gap-2 items-center">
-        <div class="inline-flex rounded-xl border bg-white p-1 shadow-sm" role="tablist" aria-label="Workspace mode">
-          <button id="modeBooksBtn" class="px-3.5 py-1.5 rounded-lg text-sm font-medium bg-gray-900 text-white">Photo Books</button>
-          <button id="modeDeclutterBtn" class="px-3.5 py-1.5 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-100">Declutter</button>
-        </div>
-        <div id="booksHeaderActions" class="flex gap-2 items-center">
-          <button id="refreshProjectsBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Refresh</button>
-          <button id="newProjectBtn" class="px-3 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-sm">New project</button>
-        </div>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <p class="text-sm text-gray-600">Declutter screenshots, random clutter, and duplicate bursts, then curate Apple Photos albums and print-ready JPEG books — 100% locally.</p>
+        <button id="pruneDeletedBtn" class="px-3 py-1.5 rounded-lg border bg-white hover:bg-gray-50 text-sm shrink-0 disabled:opacity-50" title="Sync deletions and album changes from Apple Photos">Refresh from Photos</button>
       </div>
     </header>
 
     <div id="booksView">
     <!-- Project / scan controls -->
-    <section class="grid grid-cols-1 xl:grid-cols-[420px_minmax(0,1fr)] gap-4 mb-4">
+    <section class="grid grid-cols-1 xl:grid-cols-[340px_minmax(0,1fr)] gap-4 mb-4">
       <div class="bg-white border rounded-2xl p-4 shadow-sm">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="font-semibold">Project</h2>
-          <span id="projectTypeBadge" class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">none</span>
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-2">
+            <h2 class="font-semibold">Project</h2>
+            <span id="projectTypeBadge" class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">none</span>
+          </div>
+          <button id="newProjectBtn" class="px-2.5 py-1 rounded-lg bg-gray-900 text-white hover:bg-black text-xs font-medium">+ New project</button>
         </div>
-        <label class="block text-sm text-gray-600 mb-1">Select project</label>
+        <label class="block text-sm text-gray-600 mb-1"><span id="projectYearHeading">2026</span> projects</label>
         <div class="flex gap-2 mb-3">
           <select id="projectSelect" class="flex-1 min-w-0 border rounded-lg px-3 py-2 bg-white text-sm"></select>
           <button id="renameProjectBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm shrink-0 disabled:opacity-50" title="Rename selected trip project">Rename</button>
@@ -74,7 +83,7 @@
           <button id="startScanBtn" class="px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm disabled:opacity-50">Resume scan</button>
           <button id="freshScanBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Fresh scan</button>
           <button id="stopScanBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50" disabled>Stop</button>
-          <button id="syncBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Sync to Photos</button>
+          <button id="syncBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Sync Photos</button>
           <button id="exportBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm disabled:opacity-50">Export folder</button>
           <button id="chooseExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Choose export spot…</button>
           <button id="resetExportBaseBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm">Use default</button>
@@ -142,14 +151,14 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
-          <div class="relative bg-gray-100 rounded-xl overflow-hidden border flex items-center justify-center" style="min-height: 380px; max-height: 70vh;">
-            <img id="currentImg" alt="Current photo" class="max-w-full max-h-[70vh] object-contain hidden" />
+        <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-4 items-start">
+          <div class="relative bg-gray-100 rounded-xl overflow-hidden border flex items-center justify-center w-full h-[64vh] min-h-[460px] max-h-[780px]">
+            <img id="currentImg" alt="Current photo" class="w-full h-full object-contain hidden" />
             <div id="currentEmpty" class="absolute inset-0 flex items-center justify-center text-sm text-gray-500 p-6 text-center">No unreviewed stack winners yet. Create a project and scan to start triaging.</div>
             <div id="currentStackBadgeWrap" class="hidden absolute top-3 left-3"></div>
           </div>
           <div class="min-w-0">
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+            <div class="grid grid-cols-2 gap-2 mb-3">
               <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Sharpness</div><div id="mSharpness" class="text-lg font-semibold">—</div></div>
               <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Exposure</div><div id="mExposure" class="text-lg font-semibold">—</div></div>
               <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Quality</div><div id="mQuality" class="text-lg font-semibold">—</div></div>
@@ -210,7 +219,7 @@
 
     <!-- Dedicated Declutter Mode (separate from Photo Books) -->
     <div id="declutterView" class="hidden">
-      <section class="grid grid-cols-1 xl:grid-cols-[420px_minmax(0,1fr)] gap-4 mb-4">
+      <section class="grid grid-cols-1 xl:grid-cols-[340px_minmax(0,1fr)] gap-4 mb-4">
         <div class="bg-white border rounded-2xl p-4 shadow-sm">
           <div class="flex items-center justify-between gap-2 mb-3">
             <h2 class="font-semibold">Declutter</h2>
@@ -218,40 +227,30 @@
           </div>
 
           <!-- Timeframe unit -->
-          <div class="mb-3">
-            <label class="block text-xs uppercase tracking-wide text-gray-500 mb-1.5">Timeframe</label>
-            <div class="grid grid-cols-3 gap-1.5 mb-2">
-              <button data-d-unit="month" class="d-unit-btn px-3 py-1.5 rounded-lg border text-sm bg-gray-900 text-white border-gray-900">Month</button>
-              <button data-d-unit="week" class="d-unit-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Week</button>
-              <button data-d-unit="custom" class="d-unit-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Custom</button>
+          <div class="mb-2.5">
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="block text-[11px] uppercase tracking-wide text-gray-500">Timeframe · <span id="dYearHeading" class="font-semibold text-gray-800">2026</span></label>
+              <div class="inline-flex rounded-lg border bg-gray-50 p-0.5 text-[11px]">
+                <button data-d-unit="month" class="d-unit-btn px-2 py-0.5 rounded-md bg-gray-900 text-white">Month</button>
+                <button data-d-unit="week" class="d-unit-btn px-2 py-0.5 rounded-md text-gray-700">Week</button>
+                <button data-d-unit="custom" class="d-unit-btn px-2 py-0.5 rounded-md text-gray-700">Custom</button>
+              </div>
             </div>
-            <div id="dStepBar" class="flex items-center gap-2 mb-2">
-              <button id="dPrevBtn" class="px-2.5 py-1.5 rounded-lg border bg-white hover:bg-gray-50 text-sm">◀ Prev</button>
-              <div id="dRangeLabel" class="flex-1 text-center text-sm font-medium text-gray-800 truncate">—</div>
-              <button id="dNextBtn" class="px-2.5 py-1.5 rounded-lg border bg-white hover:bg-gray-50 text-sm">Next ▶</button>
+            <div id="dStepBar" class="flex items-center gap-1.5 mb-1.5">
+              <button id="dPrevBtn" class="px-2 py-1 rounded-md border bg-white hover:bg-gray-50 text-[11px]">◀</button>
+              <div id="dRangeLabel" class="flex-1 text-center text-xs font-semibold text-gray-800 truncate">—</div>
+              <button id="dNextBtn" class="px-2 py-1 rounded-md border bg-white hover:bg-gray-50 text-[11px]">▶</button>
             </div>
-            <div id="dMonthPickerWrap" class="mb-2">
-              <input id="dMonthInput" type="month" class="w-full border rounded-lg px-3 py-1.5 text-sm bg-white" />
+            <div id="dMonthGridWrap" class="mb-1.5">
+              <div id="dMonthGrid" class="grid grid-cols-6 gap-1"></div>
             </div>
-            <div id="dWeekPickerWrap" class="hidden mb-2">
-              <input id="dWeekInput" type="date" class="w-full border rounded-lg px-3 py-1.5 text-sm bg-white" />
-              <div class="text-[11px] text-gray-500 mt-1">Selects the Monday–Sunday week containing this date.</div>
+            <div id="dWeekPillsWrap" class="hidden mb-1.5">
+              <div id="dWeekPills" class="grid grid-cols-5 gap-1"></div>
             </div>
-            <div id="dCustomPickerWrap" class="hidden grid grid-cols-2 gap-2 mb-2">
-              <input id="dStartInput" type="date" class="border rounded-lg px-2.5 py-1.5 text-sm bg-white" />
-              <input id="dEndInput" type="date" class="border rounded-lg px-2.5 py-1.5 text-sm bg-white" />
+            <div id="dCustomPickerWrap" class="hidden grid grid-cols-2 gap-1.5 mb-1.5">
+              <input id="dStartInput" type="date" class="border rounded-lg px-2 py-1 text-xs bg-white" />
+              <input id="dEndInput" type="date" class="border rounded-lg px-2 py-1 text-xs bg-white" />
             </div>
-          </div>
-
-          <!-- Library scope (Personal vs Shared Library) -->
-          <div class="mb-3">
-            <label class="block text-xs uppercase tracking-wide text-gray-500 mb-1.5">Library</label>
-            <div class="grid grid-cols-3 gap-1.5">
-              <button data-d-lib="both" class="d-lib-btn px-2.5 py-1.5 rounded-lg border text-xs bg-gray-900 text-white border-gray-900">Both</button>
-              <button data-d-lib="personal" class="d-lib-btn px-2.5 py-1.5 rounded-lg border text-xs bg-white">Personal only</button>
-              <button data-d-lib="shared" class="d-lib-btn px-2.5 py-1.5 rounded-lg border text-xs bg-white">Shared only</button>
-            </div>
-            <p class="text-[11px] text-gray-500 mt-1">Shared Library deletions affect everyone in the shared library.</p>
           </div>
 
           <label class="flex items-center gap-2 text-xs text-gray-700 mb-3 select-none">
@@ -266,22 +265,32 @@
           <p id="dScanStatus" class="text-xs text-gray-600 mb-1">Pick a month or week and scan to find screenshots and random clutter.</p>
           <p id="dScanCount" class="text-xs text-gray-500 mb-3">0 photos loaded</p>
 
-          <!-- Summary counts -->
-          <div class="grid grid-cols-2 gap-2 border-t pt-3 mb-3 text-xs">
-            <div class="metric"><div class="text-[10px] uppercase text-gray-500">Screenshots</div><div id="dCountScreenshots" class="text-base font-semibold">0</div></div>
-            <div class="metric"><div class="text-[10px] uppercase text-gray-500">Random stuff</div><div id="dCountStuff" class="text-base font-semibold">0</div></div>
-            <div class="metric"><div class="text-[10px] uppercase text-gray-500">Blurry</div><div id="dCountBlurry" class="text-base font-semibold">0</div></div>
-            <div class="metric"><div class="text-[10px] uppercase text-gray-500">Staged to delete</div><div id="dCountTrash" class="text-base font-semibold text-red-600">0</div></div>
+          <!-- Declutter progress & summary counts -->
+          <div class="border-t pt-3 mb-3 space-y-2.5">
+            <div>
+              <div class="flex items-center justify-between text-xs mb-1">
+                <span class="text-gray-600">Reviewed progress</span>
+                <span id="dProgressLabel" class="font-medium text-gray-800">0 / 0</span>
+              </div>
+              <div class="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+                <div id="dProgressBar" class="h-full bg-green-600 rounded-full transition-all" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="metric"><div class="text-[10px] uppercase text-gray-500">Kept</div><div id="dCountKept" class="text-base font-semibold text-green-700">0</div></div>
+              <div class="metric"><div class="text-[10px] uppercase text-gray-500">Unreviewed</div><div id="dCountUnreviewed" class="text-base font-semibold text-gray-900">0</div></div>
+              <div class="metric"><div class="text-[10px] uppercase text-gray-500">Save for Later</div><div id="dCountLater" class="text-base font-semibold text-amber-600">0</div></div>
+              <div class="metric"><div class="text-[10px] uppercase text-gray-500">To Delete</div><div id="dCountTrash" class="text-base font-semibold text-red-600">0</div></div>
+            </div>
           </div>
 
           <!-- Safe Apple Photos staging sync -->
           <div class="border-t pt-3 space-y-2">
             <div class="flex flex-wrap gap-2">
-              <button id="dSyncTimeframeBtn" class="px-3 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 text-sm disabled:opacity-50">Sync timeframe (0) to "Curator - To Delete"</button>
-              <button id="dSyncAllBtn" class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-xs disabled:opacity-50">Sync all staged (0)</button>
+              <button id="dSyncBtn" class="px-3.5 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-sm disabled:opacity-50">Sync Photos (0)</button>
             </div>
             <p class="text-[11px] text-gray-500 leading-relaxed">
-              Staging only — never deletes files directly and never touches videos. When ready, open <strong>Curator - To Delete</strong> in Apple Photos (set view to <em>Both Libraries</em> if including shared photos), press <span class="font-mono">⌘A</span> then <span class="font-mono">⌘⌫</span> (Delete key, not D).
+              Syncs all staged <strong>Curator - To Delete</strong> and <strong>Curator - Save for Later</strong> photos across every timeframe into Apple Photos (never deletes files directly and never touches videos). Open an album in Photos and press <span class="font-mono">⌘A</span> then <span class="font-mono">⌘⌫</span> (Delete key, not D) when ready.
             </p>
           </div>
         </div>
@@ -291,20 +300,21 @@
           <div class="flex items-center justify-between gap-3 mb-3">
             <div>
               <h2 class="font-semibold">Review candidate</h2>
-              <p class="text-sm text-gray-500">Sorted most likely clutter first · ← Stage to delete · → Keep in library · ↓ Undo</p>
+              <p class="text-sm text-gray-500">Sorted most likely clutter first · ← To Delete · ↑ Save for Later · → Keep · ↓ Undo</p>
             </div>
             <div class="text-right">
               <div id="dQueueLabel" class="text-sm font-medium text-gray-800">0 unreviewed</div>
             </div>
           </div>
 
-          <div class="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
-            <div class="relative bg-gray-100 rounded-xl overflow-hidden border flex items-center justify-center" style="min-height: 380px; max-height: 70vh;">
-              <img id="dCurrentImg" alt="Declutter photo" class="max-w-full max-h-[70vh] object-contain hidden" />
+          <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-4 items-start">
+            <div class="relative bg-gray-100 rounded-xl overflow-hidden border flex items-center justify-center w-full h-[64vh] min-h-[460px] max-h-[780px]">
+              <img id="dCurrentImg" alt="Declutter photo" class="w-full h-full object-contain hidden" />
               <div id="dCurrentEmpty" class="absolute inset-0 flex items-center justify-center text-sm text-gray-500 p-6 text-center">No unreviewed photos in this filter yet. Pick a timeframe and click Scan timeframe.</div>
+              <div id="dCurrentStackBadgeWrap" class="hidden absolute top-3 left-3"></div>
             </div>
             <div class="min-w-0">
-              <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+              <div class="grid grid-cols-2 gap-2 mb-3">
                 <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Clutter</div><div id="dMetricClutter" class="text-lg font-semibold">—</div></div>
                 <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Category</div><div id="dMetricLabel" class="text-sm font-semibold truncate pt-1">—</div></div>
                 <div class="metric"><div class="text-[11px] uppercase tracking-wide text-gray-500">Quality</div><div id="dMetricQuality" class="text-lg font-semibold">—</div></div>
@@ -320,11 +330,12 @@
               <div class="mt-5 border-t pt-4">
                 <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">Decide</div>
                 <div class="flex flex-wrap gap-2 mb-3">
-                  <button class="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 font-medium" data-d-current-action="trash">← Stage to delete</button>
-                  <button class="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 font-medium" data-d-current-action="keep">→ Keep in library</button>
+                  <button class="px-3.5 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 font-medium text-sm" data-d-current-action="trash">← To Delete</button>
+                  <button class="px-3.5 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 font-medium text-sm" data-d-current-action="later">↑ Save for Later</button>
+                  <button class="px-3.5 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 font-medium text-sm" data-d-current-action="keep">→ Keep</button>
                   <button class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm" data-d-current-action="undo">↓ Undo</button>
                 </div>
-                <p class="text-xs text-gray-500">Same arrow keys as Photo Books (→ Keep, ← Stage to delete). Decisions stay separate from your photo books.</p>
+                <p class="text-xs text-gray-500">Same arrow keys as Photo Books (→ Keep, ↑ Save for Later, ← To Delete). Unreviewed stack losers are automatically added to To Delete when you decide or swap stack covers.</p>
               </div>
             </div>
           </div>
@@ -336,12 +347,15 @@
         <div class="flex flex-wrap gap-2 items-center">
           <span class="text-sm text-gray-600">Show:</span>
           <button data-d-filter="clutter" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-gray-900 text-white border-gray-900">Likely clutter</button>
+          <button data-d-filter="duplicates" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Duplicates</button>
           <button data-d-filter="screenshots" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Screenshots</button>
           <button data-d-filter="stuff" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Random stuff</button>
           <button data-d-filter="blurry" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Blurry</button>
           <button data-d-filter="all" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">All</button>
-          <button data-d-filter="trash" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Staged to delete</button>
-          <button id="dBulkTrashScreenshotsBtn" class="hidden px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-sm font-medium">Stage all unreviewed screenshots</button>
+          <button data-d-filter="keep" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Kept</button>
+          <button data-d-filter="later" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Save for Later</button>
+          <button data-d-filter="trash" class="d-filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">To Delete</button>
+          <button id="dBulkTrashScreenshotsBtn" class="hidden px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-sm font-medium">Add all unreviewed screenshots to To Delete</button>
         </div>
         <div id="dGridStats" class="text-sm text-gray-600">0 photos</div>
       </section>
@@ -381,12 +395,29 @@
         <label class="text-sm" id="pEndWrap">End date
           <input id="pEnd" type="date" class="mt-1 w-full border rounded-lg px-3 py-2" />
         </label>
-        <label class="text-sm">Center lat (optional)
-          <input id="pLat" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="37.7749" />
-        </label>
-        <label class="text-sm">Center lon (optional)
-          <input id="pLon" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="-122.4194" />
-        </label>
+        <div class="md:col-span-2" id="pLocationWrap">
+          <label class="block text-sm">City / location filter (optional)</label>
+          <div class="flex gap-2 mt-1">
+            <input id="pCityQuery" class="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm" placeholder="Search a city, e.g. San Francisco, Prince Edward County, Lisbon" />
+            <button id="pCitySearchBtn" type="button" class="px-3.5 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm shrink-0">Search</button>
+          </div>
+          <div id="pCitySelected" class="hidden mt-2 flex items-center justify-between gap-2 text-xs bg-blue-50 text-blue-900 border border-blue-200 rounded-lg px-3 py-1.5">
+            <span id="pCitySelectedText" class="truncate"></span>
+            <button id="pCityClearBtn" type="button" class="text-blue-700 hover:underline shrink-0">Clear</button>
+          </div>
+          <div id="pCityResults" class="hidden mt-2 border rounded-lg divide-y max-h-40 overflow-auto bg-white text-xs"></div>
+          <details class="mt-2">
+            <summary class="text-xs text-gray-500 cursor-pointer select-none">Manual coordinates (optional)</summary>
+            <div class="grid grid-cols-2 gap-2 mt-2">
+              <label class="text-xs text-gray-600">Center lat
+                <input id="pLat" class="mt-1 w-full border rounded-lg px-2.5 py-1.5 text-sm" placeholder="37.7749" />
+              </label>
+              <label class="text-xs text-gray-600">Center lon
+                <input id="pLon" class="mt-1 w-full border rounded-lg px-2.5 py-1.5 text-sm" placeholder="-122.4194" />
+              </label>
+            </div>
+          </details>
+        </div>
         <label class="text-sm">Radius km (optional)
           <input id="pRadius" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="50" />
         </label>
@@ -415,21 +446,26 @@
 
   <!-- Stack comparison modal -->
   <div id="stackModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl shadow-xl max-w-6xl w-full p-5 max-h-[90vh] overflow-auto">
-      <div class="flex items-center justify-between mb-3">
+    <div class="bg-white rounded-2xl shadow-xl max-w-7xl w-full p-5 max-h-[92vh] overflow-auto">
+      <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div>
           <h3 class="text-lg font-semibold">Duplicate stack</h3>
           <p id="stackModalMeta" class="text-sm text-gray-500"></p>
         </div>
-        <button id="closeStackModal" class="text-gray-500 hover:text-black">✕</button>
+        <div class="flex items-center gap-2">
+          <button id="stackKeepAllBtn" type="button" class="px-3 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 text-xs font-medium">Keep all</button>
+          <button id="stackClearRestBtn" type="button" class="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-medium">Reject unreviewed</button>
+          <button id="closeStackModal" class="text-gray-500 hover:text-black px-1.5 py-1">✕</button>
+        </div>
       </div>
-      <div id="stackGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      <div id="stackGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
     </div>
   </div>
 
   <script>
     const API = ''; // same origin
     const state = {
+      selectedYear: new Date().getFullYear(),
       projects: [],
       currentProjectId: null,
       photos: new Map(), // uuid -> photo
@@ -470,16 +506,84 @@
       return res.text();
     }
 
+    function projectYear(p) {
+      if (!p) return null;
+      const m = String(p.start_date || p.end_date || p.id || p.name || '').match(/\b(19|20)\d{2}\b/);
+      return m ? Number(m[0]) : null;
+    }
+
+    function projectsForSelectedYear() {
+      const y = Number(state.selectedYear);
+      return state.projects.filter(p => projectYear(p) === y);
+    }
+
+    function populateGlobalYearSelect() {
+      const sel = $('globalYearSelect');
+      if (!sel) return;
+      const cur = new Date().getFullYear();
+      if (Number(state.selectedYear) > cur) state.selectedYear = cur;
+      const years = new Set();
+      for (let y = cur; y >= cur - 10; y--) years.add(y);
+      for (const p of state.projects) {
+        const py = projectYear(p);
+        if (py && py <= cur) years.add(py);
+      }
+      years.add(Number(state.selectedYear));
+      const sorted = [...years].sort((a, b) => b - a);
+      sel.innerHTML = sorted.map(y => `<option value="${y}" ${y === Number(state.selectedYear) ? 'selected' : ''}>${y}</option>`).join('');
+      if ($('yearNextBtn')) {
+        const atMax = Number(state.selectedYear) >= cur;
+        $('yearNextBtn').disabled = atMax;
+        $('yearNextBtn').classList.toggle('opacity-30', atMax);
+        $('yearNextBtn').classList.toggle('cursor-not-allowed', atMax);
+      }
+      if ($('projectYearHeading')) $('projectYearHeading').textContent = String(state.selectedYear);
+      if ($('dYearHeading')) $('dYearHeading').textContent = String(state.selectedYear);
+    }
+
+    async function setSelectedYear(year) {
+      const cur = new Date().getFullYear();
+      const y = Math.min(cur, Number(year));
+      if (!y || Number.isNaN(y)) return;
+      state.selectedYear = y;
+      populateGlobalYearSelect();
+
+      const inYear = projectsForSelectedYear();
+      if (!inYear.some(p => p.id === state.currentProjectId)) {
+        state.currentProjectId = inYear[0]?.id || null;
+      }
+      renderProjectSelect();
+      renderProjectMeta();
+
+      declutter.year = y;
+      if (declutter.unit === 'month') {
+        setDeclutterMonth(y, declutter.month || (new Date().getMonth() + 1));
+      } else if (declutter.unit === 'week') {
+        setDeclutterWeekIndex(y, declutter.month || (new Date().getMonth() + 1), declutter.weekIndex || 0);
+      } else {
+        declutter.startDate = `${y}-01-01`;
+        declutter.endDate = `${y}-12-31`;
+        $('dStartInput').value = declutter.startDate;
+        $('dEndInput').value = declutter.endDate;
+      }
+
+      if (declutter.mode === 'declutter') {
+        await Promise.all([loadDeclutterYearSummary().catch(() => {}), loadDeclutterPhotos().catch(() => {})]);
+      } else {
+        await loadProjectPhotos();
+        await loadBalance();
+      }
+    }
+
     // ---------- Projects ----------
     async function loadProjects() {
       state.projects = await api('/api/projects');
-      renderProjectSelect();
-      if (state.currentProjectId) {
-        const exists = state.projects.some(p => p.id === state.currentProjectId);
-        if (!exists) state.currentProjectId = state.projects[0]?.id || null;
-      } else {
-        state.currentProjectId = state.projects[0]?.id || null;
+      populateGlobalYearSelect();
+      const inYear = projectsForSelectedYear();
+      if (!state.currentProjectId || !inYear.some(p => p.id === state.currentProjectId)) {
+        state.currentProjectId = inYear[0]?.id || null;
       }
+      renderProjectSelect();
       renderProjectMeta();
       await loadProjectPhotos();
       await loadBalance();
@@ -488,14 +592,16 @@
     function renderProjectSelect() {
       const sel = $('projectSelect');
       sel.innerHTML = '';
-      if (!state.projects.length) {
+      const inYear = projectsForSelectedYear();
+      if ($('projectYearHeading')) $('projectYearHeading').textContent = String(state.selectedYear);
+      if (!inYear.length) {
         const opt = document.createElement('option');
         opt.value = '';
-        opt.textContent = 'No projects yet';
+        opt.textContent = `No projects for ${state.selectedYear} yet`;
         sel.appendChild(opt);
         return;
       }
-      for (const p of state.projects) {
+      for (const p of inYear) {
         const opt = document.createElement('option');
         opt.value = p.id;
         opt.textContent = `${p.name} (${p.type})`;
@@ -732,6 +838,10 @@
     function visiblePhotos() {
       const filter = state.filter;
       if (filter === 'all') return winnerPhotos();
+      if (filter === 'keep' || filter === 'maybe') {
+        // Show all kept/maybe photos including extra shots kept from duplicate stacks
+        return state.order.map(u => state.photos.get(u)).filter(p => p && photoStatus(p) === filter);
+      }
       return winnerPhotos().filter(p => photoStatus(p) === filter);
     }
 
@@ -795,7 +905,14 @@
 
     function renderProgress() {
       const p = currentProject();
-      const totalKept = [...state.photos.values()].filter(x => photoStatus(x) === 'keep').length;
+      const allPhotos = [...state.photos.values()];
+      const keptPhotos = allPhotos.filter(x => photoStatus(x) === 'keep');
+      const totalKept = keptPhotos.length;
+      const unsyncedKept = keptPhotos.filter(x => (x.synced_status || '') !== 'keep').length;
+      const syncBtn = $('syncBtn');
+      if (syncBtn && !state.scanning) {
+        syncBtn.textContent = unsyncedKept > 0 ? `Sync Photos (${unsyncedKept})` : 'Sync Photos';
+      }
       const targetMin = p?.target_min;
       const targetMax = p?.target_max;
       const target = p?.target_override || targetMax || targetMin || 0;
@@ -835,6 +952,7 @@
       const stackWrap = $('currentStackBadgeWrap');
       if (!photo) {
         img.classList.add('hidden');
+        delete img.dataset.uuid;
         empty.classList.remove('hidden');
         empty.textContent = queue.length === 0 && state.photos.size > 0
           ? 'All caught up — no unreviewed stack winners.'
@@ -852,7 +970,8 @@
         return;
       }
 
-      img.src = photo.thumb_url;
+      const nextBookPhoto = queue.find(x => x.uuid !== photo.uuid) || null;
+      setSharpReviewImage(img, photo, nextBookPhoto);
       img.classList.remove('hidden');
       empty.classList.add('hidden');
       $('mSharpness').textContent = fmtNum(photo.sharpness, 0);
@@ -895,7 +1014,7 @@
     }
 
     // ---------- Triage ----------
-    async function setStatus(uuid, status, { recordHistory = true, advance = true } = {}) {
+    async function setStatus(uuid, status, { recordHistory = true, advance = true, autoRejectLosers: shouldAutoReject = true } = {}) {
       const p = currentProject();
       if (!p || !uuid) return;
       const photo = state.photos.get(uuid);
@@ -905,12 +1024,12 @@
       if (prev === status && !decisive) return;
       if (prev !== status && recordHistory) state.history.push({ uuid, prev, next: status });
 
-      // Optimistic winner decision + auto-reject other members of its stack
+      // Optimistic winner decision + auto-reject remaining UNREVIEWED members of its stack (preserves individually kept/maybe shots)
       const prevLoserStatuses = new Map();
       const autoRejectLosers = () => {
-        if (!decisive || !photo.cluster_id || !photo.is_stack_winner) return;
+        if (!shouldAutoReject || !decisive || !photo.cluster_id || !photo.is_stack_winner) return;
         for (const m of clusterMembers(photo.cluster_id)) {
-          if (m.uuid !== photo.uuid) {
+          if (m.uuid !== photo.uuid && photoStatus(m) === 'unreviewed') {
             prevLoserStatuses.set(m.uuid, m.status);
             m.status = 'reject';
             state.photos.set(m.uuid, m);
@@ -927,7 +1046,7 @@
       try {
         const res = await api(`/api/projects/${encodeURIComponent(p.id)}/triage`, {
           method: 'PATCH',
-          body: JSON.stringify({ uuid, status }),
+          body: JSON.stringify({ uuid, status, auto_reject_losers: shouldAutoReject }),
         });
         if (res.rejected_stack_losers?.length) {
           for (const loserUuid of res.rejected_stack_losers) {
@@ -991,33 +1110,85 @@
     }
 
     // ---------- Stack modal ----------
-    function openStackModal(clusterId) {
-      const members = clusterMembers(clusterId);
+    let stackModalMode = 'books'; // 'books' | 'declutter'
+    let stackModalClusterId = null;
+
+    function openStackModal(clusterId, mode = 'books') {
+      stackModalMode = mode;
+      stackModalClusterId = clusterId;
+      const isDeclutter = mode === 'declutter';
+      const members = isDeclutter ? declutterClusterMembers(clusterId) : clusterMembers(clusterId);
       if (!members.length) return;
-      $('stackModalMeta').textContent = `${clusterId} · ${members.length} photos · choose the winner; all others in this stack are automatically rejected`;
+      $('stackModalMeta').textContent = isDeclutter
+        ? `${members.length} photos in stack · pick Keep / Save for Later / To Delete on each photo individually (keep as many as you want!), or change stack cover`
+        : `${members.length} photos in stack · pick Keep / Maybe / Reject on each photo individually (keep as many as you want!), or change stack cover`;
+      $('stackClearRestBtn').textContent = isDeclutter ? 'Mark remaining To Delete' : 'Reject remaining unreviewed';
       const grid = $('stackGrid');
+      const landscapeCount = members.filter(m => m.orientation === 'landscape' || ((m.width || 0) > (m.height || 0))).length;
+      const isLandscapeStack = landscapeCount >= Math.ceil(members.length / 2);
+      if (isLandscapeStack) {
+        grid.className = 'grid grid-cols-1 md:grid-cols-2 gap-4';
+      } else if (members.length <= 2) {
+        grid.className = 'grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-4xl mx-auto';
+      } else {
+        grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
+      }
       grid.innerHTML = '';
       for (const p of members) {
+        const st = isDeclutter ? (p.status || 'unreviewed') : photoStatus(p);
         const card = document.createElement('div');
-        card.className = 'border rounded-xl overflow-hidden bg-white';
+        const ringCls = st === 'keep' ? 'border-green-500 ring-1 ring-green-400'
+          : (st === 'later' || st === 'maybe') ? 'border-amber-400 ring-1 ring-amber-300'
+          : (st === 'trash' || st === 'reject') ? 'border-red-300 opacity-70' : '';
+        card.className = `border rounded-xl overflow-hidden bg-white ${ringCls}`;
+        const statusPill = st === 'keep'
+          ? '<span class="text-xs px-2 py-0.5 rounded-full bg-green-600 text-white">Kept</span>'
+          : st === 'later'
+          ? '<span class="text-xs px-2 py-0.5 rounded-full bg-amber-500 text-white">Save for Later</span>'
+          : st === 'maybe'
+          ? '<span class="text-xs px-2 py-0.5 rounded-full bg-amber-500 text-white">Maybe</span>'
+          : st === 'trash'
+          ? '<span class="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700">To Delete</span>'
+          : st === 'reject'
+          ? '<span class="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700">Rejected</span>'
+          : '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">Unreviewed</span>';
+
+        const decisionBtns = isDeclutter
+          ? `<div class="grid grid-cols-3 gap-1.5 mb-2">
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'trash' ? 'bg-red-600 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}" data-stack-item-action="trash" data-uuid="${esc(p.uuid)}">To Delete</button>
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'later' ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'}" data-stack-item-action="later" data-uuid="${esc(p.uuid)}">Later</button>
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'keep' ? 'bg-green-600 text-white border-green-600' : 'bg-green-50 text-green-700 border-green-200 hover:bg-green-100'}" data-stack-item-action="keep" data-uuid="${esc(p.uuid)}">Keep</button>
+            </div>`
+          : `<div class="grid grid-cols-3 gap-1.5 mb-2">
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'reject' ? 'bg-red-600 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}" data-stack-item-action="reject" data-uuid="${esc(p.uuid)}">Reject</button>
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'maybe' ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'}" data-stack-item-action="maybe" data-uuid="${esc(p.uuid)}">Maybe</button>
+              <button type="button" class="px-2 py-1.5 rounded-lg text-xs border font-medium ${st === 'keep' ? 'bg-green-600 text-white border-green-600' : 'bg-green-50 text-green-700 border-green-200 hover:bg-green-100'}" data-stack-item-action="keep" data-uuid="${esc(p.uuid)}">Keep</button>
+            </div>`;
+
+        const imgFrameCls = isLandscapeStack
+          ? 'aspect-[4/3] max-h-[54vh] w-full bg-gray-100 flex items-center justify-center overflow-hidden'
+          : 'aspect-[4/5] max-h-[54vh] w-full bg-gray-100 flex items-center justify-center overflow-hidden';
+
         card.innerHTML = `
-          <div class="aspect-[4/5] bg-gray-100">
-            <img src="${esc(p.thumb_url)}" class="w-full h-full object-cover" loading="lazy" />
+          <div class="${imgFrameCls}">
+            <img src="${esc(previewUrlFor(p))}" onerror="this.onerror=null;this.src='${esc(p.thumb_url)}'" class="w-full h-full object-contain" loading="lazy" />
           </div>
           <div class="p-3">
             <div class="flex items-center justify-between gap-2 mb-2">
               <div class="text-sm font-medium truncate">${esc(p.filename || p.uuid)}</div>
               <div class="flex gap-1 shrink-0">
-                ${p.is_stack_winner ? '<span class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Winner</span>' : ''}
-                ${!p.is_stack_winner && photoStatus(p) === 'reject' ? '<span class="text-xs px-2 py-1 rounded-full bg-red-100 text-red-700">Rejected</span>' : ''}
+                ${p.is_stack_winner ? '<span class="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">Top</span>' : ''}
+                ${p.is_shared_library ? '<span class="text-xs px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">Shared</span>' : ''}
+                ${statusPill}
               </div>
             </div>
             <div class="text-xs text-gray-600 space-y-1 mb-3">
               <div>Quality ${fmtNum(p.quality_score, 0)} · Sharpness ${fmtNum(p.sharpness, 0)} · Exposure ${fmtNum(p.exposure_score, 2)}</div>
               <div>${esc((p.taken_at || '').replace('T',' ').slice(0,19))}</div>
             </div>
-            <button class="w-full px-3 py-2 rounded-lg text-sm ${p.is_stack_winner ? 'bg-gray-100 text-gray-500' : 'bg-gray-900 text-white hover:bg-black'}" data-set-winner="${esc(p.uuid)}" data-cluster="${esc(clusterId)}" ${p.is_stack_winner ? 'disabled' : ''}>
-              ${p.is_stack_winner ? 'Current winner' : 'Set as winner'}
+            ${decisionBtns}
+            <button type="button" class="w-full px-2.5 py-1.5 rounded-lg text-xs border ${p.is_stack_winner ? 'bg-gray-100 text-gray-400 border-gray-200' : 'bg-white text-gray-700 hover:bg-gray-50'}" data-set-winner="${esc(p.uuid)}" data-cluster="${esc(clusterId)}" data-winner-mode="${esc(mode)}" ${p.is_stack_winner ? 'disabled' : ''}>
+              ${p.is_stack_winner ? 'Current stack cover' : 'Set as stack cover'}
             </button>
           </div>
         `;
@@ -1028,7 +1199,61 @@
 
     function closeStackModal() { $('stackModal').classList.add('hidden'); }
 
-    async function setWinner(clusterId, winnerUuid) {
+    async function stackBulkAction(action) {
+      if (!stackModalClusterId) return;
+      const isDeclutter = stackModalMode === 'declutter';
+      const members = isDeclutter ? declutterClusterMembers(stackModalClusterId) : clusterMembers(stackModalClusterId);
+      if (!members.length) return;
+      if (action === 'keep_all') {
+        for (const m of members) {
+          if (isDeclutter) await setDeclutterStatus(m.uuid, 'keep', { advance: false, autoRejectLosers: false });
+          else await setStatus(m.uuid, 'keep', { advance: false, autoRejectLosers: false });
+        }
+      } else if (action === 'clear_rest') {
+        for (const m of members) {
+          const st = isDeclutter ? (m.status || 'unreviewed') : photoStatus(m);
+          if (st !== 'unreviewed') continue;
+          if (isDeclutter && m.is_favorite) continue;
+          if (isDeclutter) await setDeclutterStatus(m.uuid, 'trash', { advance: false, autoRejectLosers: false });
+          else await setStatus(m.uuid, 'reject', { advance: false, autoRejectLosers: false });
+        }
+      }
+      closeStackModal();
+      if (isDeclutter) {
+        declutter.manualSelect = false;
+        declutter.selectedUuid = declutterQueue()[0]?.uuid || null;
+        renderDeclutterAll();
+      } else {
+        state.selectedUuid = triageQueue()[0]?.uuid || null;
+        renderCurrent();
+        renderGrid();
+        renderProgress();
+      }
+    }
+
+    async function setWinner(clusterId, winnerUuid, mode = stackModalMode) {
+      if (mode === 'declutter') {
+        try {
+          const res = await api('/api/declutter/stack-winner', {
+            method: 'POST',
+            body: JSON.stringify({ cluster_id: clusterId, winner_uuid: winnerUuid }),
+          });
+          for (const m of declutterClusterMembers(clusterId)) {
+            m.is_stack_winner = (m.uuid === winnerUuid);
+            if (m.uuid !== winnerUuid && !m.is_favorite && (m.status || 'unreviewed') === 'unreviewed') m.status = 'trash';
+            declutter.photos.set(m.uuid, m);
+          }
+          if (res.total_staged_all != null) declutter.totalStagedAll = Number(res.total_staged_all);
+          if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
+          declutter.selectedUuid = winnerUuid;
+          declutter.manualSelect = true;
+          openStackModal(clusterId, 'declutter');
+          renderDeclutterAll();
+        } catch (err) {
+          alert('Failed to set winner: ' + err.message);
+        }
+        return;
+      }
       const p = currentProject();
       if (!p) return;
       try {
@@ -1036,16 +1261,15 @@
           method: 'POST',
           body: JSON.stringify({ cluster_id: clusterId, winner_uuid: winnerUuid }),
         });
-        // update local state: winner keeps its status, all other stack members are auto-rejected
         for (const m of clusterMembers(clusterId)) {
           m.is_stack_winner = (m.uuid === winnerUuid);
-          if (m.uuid !== winnerUuid) m.status = 'reject';
+          if (m.uuid !== winnerUuid && photoStatus(m) === 'unreviewed') m.status = 'reject';
           state.photos.set(m.uuid, m);
         }
         state.selectedUuid = winnerUuid;
         renderGrid();
         renderProgress();
-        openStackModal(clusterId); // refresh modal
+        openStackModal(clusterId, 'books'); // refresh modal
         renderCurrent();
       } catch (err) {
         alert('Failed to set winner: ' + err.message);
@@ -1128,6 +1352,9 @@
           exposure_score: data.exposure_score,
           quality_score: data.quality_score,
           is_blurry: data.is_blurry,
+          is_screenshot: data.is_screenshot,
+          is_favorite: data.is_favorite,
+          is_shared_library: data.is_shared_library,
           orientation: data.orientation,
           width: data.width,
           height: data.height,
@@ -1202,7 +1429,21 @@
       $('scanStatus').textContent = 'Syncing kept photos to Apple Photos album...';
       try {
         const res = await api(`/api/projects/${encodeURIComponent(p.id)}/sync-photos`, { method: 'POST', body: JSON.stringify({ status: 'keep' }) });
-        $('scanStatus').textContent = `Synced ${res.added_reported ?? res.requested ?? 0} photos to album "${res.album}".`;
+        for (const photo of state.photos.values()) {
+          if (photoStatus(photo) === 'keep') {
+            photo.synced_status = 'keep';
+            state.photos.set(photo.uuid, photo);
+          }
+        }
+        renderProgress();
+        if (res.already_synced) {
+          $('scanStatus').textContent = `All kept photos are already synced to album "${res.album}".`;
+        } else {
+          const added = res.added_reported ?? res.requested ?? 0;
+          $('scanStatus').textContent = res.rebuilt
+            ? `Created/rebuilt album "${res.album}" with ${added} kept photo(s).`
+            : `Synced ${added} new kept photo(s) to album "${res.album}".`;
+        }
       } catch (err) {
         alert('Sync failed: ' + err.message);
         $('scanStatus').textContent = 'Sync failed.';
@@ -1275,9 +1516,11 @@
       const sel = $('pYear');
       if (!sel) return;
       const current = new Date().getFullYear();
-      const years = [];
-      for (let y = current + 1; y >= current - 10; y--) years.push(y);
-      sel.innerHTML = years.map(y => `<option value="${y}" ${y===current?'selected':''}>${y}</option>`).join('');
+      const selected = Math.min(current, Number(state.selectedYear) || current);
+      const years = new Set([selected]);
+      for (let y = current; y >= current - 10; y--) years.add(y);
+      const sorted = [...years].sort((a, b) => b - a);
+      sel.innerHTML = sorted.map(y => `<option value="${y}" ${y === selected ? 'selected' : ''}>${y}</option>`).join('');
     }
 
     function syncProjectFormMode() {
@@ -1286,7 +1529,8 @@
       $('pYearWrap').classList.toggle('hidden', !yearly);
       $('pStartWrap').classList.toggle('hidden', yearly);
       $('pEndWrap').classList.toggle('hidden', yearly);
-      const locFields = ['pLat','pLon','pRadius','pPreset'];
+      if ($('pLocationWrap')) $('pLocationWrap').classList.toggle('hidden', yearly);
+      const locFields = ['pRadius','pPreset'];
       for (const id of locFields) {
         const el = $(id);
         if (el && el.closest('label')) el.closest('label').classList.toggle('hidden', yearly);
@@ -1379,8 +1623,11 @@
       try {
         const proj = await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
         closeProjectModal();
+        const createdYear = projectYear(proj);
+        if (createdYear) state.selectedYear = createdYear;
         await loadProjects();
         state.currentProjectId = proj.id;
+        populateGlobalYearSelect();
         renderProjectSelect();
         renderProjectMeta();
         await loadProjectPhotos();
@@ -1390,9 +1637,66 @@
       }
     }
 
+    function clearSelectedCity() {
+      $('pLat').value = '';
+      $('pLon').value = '';
+      $('pCitySelected').classList.add('hidden');
+      $('pCitySelectedText').textContent = '';
+      $('pCityResults').classList.add('hidden');
+      $('pCityResults').innerHTML = '';
+    }
+
+    function selectCityResult(label, lat, lon) {
+      $('pLat').value = String(lat);
+      $('pLon').value = String(lon);
+      if (!$('pRadius').value.trim()) $('pRadius').value = '50';
+      $('pCitySelectedText').textContent = `${label} (${lat}, ${lon})`;
+      $('pCitySelected').classList.remove('hidden');
+      $('pCityResults').classList.add('hidden');
+      $('pCityResults').innerHTML = '';
+    }
+
+    async function searchCityLocation() {
+      const q = ($('pCityQuery').value || '').trim();
+      if (!q) return;
+      const btn = $('pCitySearchBtn');
+      const box = $('pCityResults');
+      btn.disabled = true;
+      btn.textContent = 'Searching...';
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="p-2 text-gray-500">Searching...</div>';
+      try {
+        const data = await api(`/api/geocode?q=${encodeURIComponent(q)}`);
+        const items = data.results || [];
+        if (!items.length) {
+          box.innerHTML = '<div class="p-2 text-gray-500">No matching places found. Try a broader city name or use manual coordinates below.</div>';
+          return;
+        }
+        box.innerHTML = '';
+        for (const item of items) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'w-full text-left px-3 py-2 hover:bg-gray-50 flex items-center justify-between gap-2';
+          const badge = item.source === 'library'
+            ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-green-50 text-green-700 border border-green-200 shrink-0">In Photos</span>'
+            : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 shrink-0">Map</span>';
+          row.innerHTML = `<span class="truncate">${esc(item.label)}</span>${badge}`;
+          row.addEventListener('click', () => selectCityResult(item.label, item.lat, item.lon));
+          box.appendChild(row);
+        }
+      } catch (err) {
+        box.innerHTML = `<div class="p-2 text-red-600">Search failed: ${esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Search';
+      }
+    }
+
     function openProjectModal() {
       populateYearOptions();
       syncProjectFormMode();
+      $('pCityQuery').value = '';
+      clearSelectedCity();
       $('projectModal').classList.remove('hidden');
     }
     function closeProjectModal() { $('projectModal').classList.add('hidden'); }
@@ -1448,19 +1752,31 @@
     }
 
     // ---------- Declutter Mode ----------
+    const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
     const declutter = {
       mode: 'books', // 'books' | 'declutter'
       unit: 'month', // 'month' | 'week' | 'custom'
+      year: new Date().getFullYear(),
+      month: new Date().getMonth() + 1, // 1..12
+      weekIndex: 0, // 0..4 within month
       startDate: '',
       endDate: '',
+      yearSummary: {}, // '01'..'12' -> { total, reviewed, unreviewed, ... }
+      weekSummary: {}, // '01'..'12' -> { '0'..'4': { total, reviewed, unreviewed, ... } }
+      scannedRanges: [], // [[start_date, end_date], ...]
       library: 'both', // 'both' | 'personal' | 'shared'
-      filter: 'clutter', // 'clutter' | 'screenshots' | 'stuff' | 'blurry' | 'all' | 'trash'
+      filter: 'clutter', // 'clutter' | 'duplicates' | 'screenshots' | 'stuff' | 'blurry' | 'all' | 'keep' | 'later' | 'trash'
       photos: new Map(), // uuid -> photo
+      clusters: new Map(), // cluster_id -> [uuids]
       selectedUuid: null,
+      manualSelect: false,
       history: [],
       eventSource: null,
       scanning: false,
       totalStagedAll: 0,
+      totalLaterAll: 0,
     };
 
     function isoLocalDate(d) {
@@ -1475,47 +1791,183 @@
       return new Date(y, (m || 1) - 1, d || 1);
     }
 
-    function setDeclutterMonth(year, month1Based) {
-      const start = new Date(year, month1Based - 1, 1);
-      const end = new Date(year, month1Based, 0);
-      declutter.startDate = isoLocalDate(start);
-      declutter.endDate = isoLocalDate(end);
-      $('dMonthInput').value = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`;
-      $('dStartInput').value = declutter.startDate;
-      $('dEndInput').value = declutter.endDate;
-      $('dRangeLabel').textContent = start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    function weeksOfMonth(year, month1Based) {
+      // Clean non-overlapping 7-day slices bounded within the month (1-7, 8-14, 15-21, 22-28, 29-end)
+      const daysInMonth = new Date(year, month1Based, 0).getDate();
+      const mShort = MONTH_SHORT[month1Based - 1];
+      const weeks = [];
+      for (let startDay = 1, idx = 0; startDay <= daysInMonth; startDay += 7, idx += 1) {
+        const endDay = Math.min(daysInMonth, startDay + 6);
+        const start = new Date(year, month1Based - 1, startDay);
+        const end = new Date(year, month1Based - 1, endDay);
+        weeks.push({
+          idx,
+          startDate: isoLocalDate(start),
+          endDate: isoLocalDate(end),
+          label: `${startDay}–${endDay}`,
+          rangeLabel: `${mShort} ${startDay}–${endDay}, ${year}`,
+        });
+      }
+      return weeks;
     }
 
-    function setDeclutterWeekFromDate(anchorDate) {
-      const d = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate());
-      const dow = (d.getDay() + 6) % 7; // Monday = 0
-      const start = new Date(d);
-      start.setDate(d.getDate() - dow);
-      const end = new Date(start);
-      end.setDate(start.getDate() + 6);
+    function isRangeCoveredByScan(startDate, endDate) {
+      return (declutter.scannedRanges || []).some(([s, e]) => s <= startDate && e >= endDate);
+    }
+
+    function weekCompletionState(year, month1Based, w) {
+      const mm = String(month1Based).padStart(2, '0');
+      const info = (declutter.weekSummary[mm] || {})[String(w.idx)];
+      const scanned = Boolean((info && info.total > 0) || isRangeCoveredByScan(w.startDate, w.endDate));
+      if (!scanned) return { state: 'unscanned', info };
+      if (!info || info.total === 0) return { state: 'done', info: { total: 0, reviewed: 0, unreviewed: 0 } };
+      if (info.unreviewed === 0) return { state: 'done', info };
+      if (info.reviewed > 0) return { state: 'partial', info };
+      return { state: 'cached', info };
+    }
+
+    function renderDeclutterTimeframeGrid() {
+      const y = Number(declutter.year) || Number(state.selectedYear);
+      if ($('dYearHeading')) $('dYearHeading').textContent = String(y);
+      const grid = $('dMonthGrid');
+      if (grid) {
+        grid.innerHTML = '';
+        for (let m = 1; m <= 12; m++) {
+          const mm = String(m).padStart(2, '0');
+          const info = declutter.yearSummary[mm];
+          const weeks = weeksOfMonth(y, m);
+          const weekStates = weeks.map(w => weekCompletionState(y, m, w).state);
+          const allWeeksDone = weekStates.length > 0 && weekStates.every(s => s === 'done');
+          const anyWeekDoneOrPartial = weekStates.some(s => s === 'done' || s === 'partial');
+          const anyWeekScanned = weekStates.some(s => s !== 'unscanned');
+          const active = m === declutter.month;
+          let dot = '';
+          let tip = `${MONTH_LONG[m - 1]} ${y}`;
+          if (allWeeksDone) {
+            dot = `<span class="text-[10px] ${active ? 'text-green-300' : 'text-green-600'}">✓</span>`;
+            tip += info?.total ? ` · All ${info.total} reviewed` : ' · Scanned (0 photos)';
+          } else if (anyWeekDoneOrPartial) {
+            dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-amber-300' : 'bg-amber-500'}"></span>`;
+            const doneCount = weekStates.filter(s => s === 'done').length;
+            tip += ` · ${doneCount}/${weeks.length} weeks done`;
+          } else if (anyWeekScanned) {
+            dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-gray-400' : 'bg-gray-300'}"></span>`;
+            tip += info?.total ? ` · ${info.total} cached` : ' · Scanned';
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.dMonth = String(m);
+          btn.title = tip;
+          btn.className = 'px-1 py-1 rounded-md border text-[11px] font-medium flex items-center justify-center gap-0.5 transition-colors '
+            + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 hover:bg-gray-50');
+          btn.innerHTML = `<span>${MONTH_SHORT[m - 1]}</span>${dot}`;
+          grid.appendChild(btn);
+        }
+      }
+
+      if (declutter.unit === 'week') {
+        const weeks = weeksOfMonth(y, declutter.month);
+        const wrap = $('dWeekPills');
+        if (wrap) {
+          wrap.innerHTML = '';
+          wrap.className = `grid gap-1 ${weeks.length === 4 ? 'grid-cols-4' : 'grid-cols-5'}`;
+          for (const w of weeks) {
+            const active = w.idx === declutter.weekIndex;
+            const { state: st, info } = weekCompletionState(y, declutter.month, w);
+            let dot = '';
+            let tip = w.rangeLabel;
+            if (st === 'done') {
+              dot = `<span class="text-[10px] ${active ? 'text-green-300' : 'text-green-600'}">✓</span>`;
+              tip += info?.total ? ` · All ${info.total} reviewed` : ' · Scanned (0 photos)';
+            } else if (st === 'partial') {
+              dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-amber-300' : 'bg-amber-500'}"></span>`;
+              tip += ` · ${info.reviewed}/${info.total} reviewed`;
+            } else if (st === 'cached') {
+              dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-gray-400' : 'bg-gray-300'}"></span>`;
+              tip += ` · ${info.total} cached`;
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.dataset.dWeekIdx = String(w.idx);
+            btn.title = tip;
+            btn.className = 'px-1 py-1 rounded-md border text-[11px] font-medium flex items-center justify-center gap-0.5 transition-colors '
+              + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 hover:bg-gray-50');
+            btn.innerHTML = `<span>${w.label}</span>${dot}`;
+            wrap.appendChild(btn);
+          }
+        }
+      }
+    }
+
+    async function loadDeclutterYearSummary() {
+      const y = Number(declutter.year) || Number(state.selectedYear);
+      const data = await api(`/api/declutter/year-summary?year=${encodeURIComponent(String(y))}`);
+      declutter.yearSummary = data.months || {};
+      declutter.weekSummary = data.weeks || {};
+      declutter.scannedRanges = data.scanned_ranges || [];
+      renderDeclutterTimeframeGrid();
+    }
+
+    function setDeclutterMonth(year, month1Based) {
+      const start = new Date(year, month1Based - 1, 1);
+      const end = new Date(start.getFullYear(), start.getMonth() + 1, 0);
+      declutter.year = start.getFullYear();
+      declutter.month = start.getMonth() + 1;
       declutter.startDate = isoLocalDate(start);
       declutter.endDate = isoLocalDate(end);
-      $('dWeekInput').value = declutter.startDate;
       $('dStartInput').value = declutter.startDate;
       $('dEndInput').value = declutter.endDate;
-      const fmt = (dt) => dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-      $('dRangeLabel').textContent = `${fmt(start)} – ${fmt(end)}, ${end.getFullYear()}`;
+      $('dRangeLabel').textContent = `${MONTH_LONG[declutter.month - 1]} ${declutter.year}`;
+      if (state.selectedYear !== declutter.year) {
+        state.selectedYear = declutter.year;
+        populateGlobalYearSelect();
+        renderProjectSelect();
+        renderProjectMeta();
+        loadDeclutterYearSummary().catch(() => {});
+      }
+      renderDeclutterTimeframeGrid();
+    }
+
+    function setDeclutterWeekIndex(year, month1Based, weekIdx) {
+      const norm = new Date(year, month1Based - 1, 1);
+      const y = norm.getFullYear();
+      const m = norm.getMonth() + 1;
+      const weeks = weeksOfMonth(y, m);
+      const clampedIdx = Math.max(0, Math.min(weeks.length - 1, weekIdx));
+      const w = weeks[clampedIdx];
+      declutter.year = y;
+      declutter.month = m;
+      declutter.weekIndex = clampedIdx;
+      declutter.startDate = w.startDate;
+      declutter.endDate = w.endDate;
+      $('dStartInput').value = declutter.startDate;
+      $('dEndInput').value = declutter.endDate;
+      $('dRangeLabel').textContent = w.rangeLabel;
+      if (state.selectedYear !== declutter.year) {
+        state.selectedYear = declutter.year;
+        populateGlobalYearSelect();
+        renderProjectSelect();
+        renderProjectMeta();
+        loadDeclutterYearSummary().catch(() => {});
+      }
+      renderDeclutterTimeframeGrid();
     }
 
     function setDeclutterUnit(unit) {
       declutter.unit = unit;
       document.querySelectorAll('.d-unit-btn').forEach(btn => {
         const active = btn.dataset.dUnit === unit;
-        btn.className = 'd-unit-btn px-3 py-1.5 rounded-lg border text-sm ' + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white');
+        btn.className = 'd-unit-btn px-2 py-0.5 rounded-md ' + (active ? 'bg-gray-900 text-white' : 'text-gray-700 hover:bg-gray-100');
       });
       $('dStepBar').classList.toggle('hidden', unit === 'custom');
-      $('dMonthPickerWrap').classList.toggle('hidden', unit !== 'month');
-      $('dWeekPickerWrap').classList.toggle('hidden', unit !== 'week');
+      $('dMonthGridWrap').classList.toggle('hidden', unit === 'custom');
+      $('dWeekPillsWrap').classList.toggle('hidden', unit !== 'week');
       $('dCustomPickerWrap').classList.toggle('hidden', unit !== 'custom');
 
-      const anchor = declutter.startDate ? parseLocalDate(declutter.startDate) : new Date();
-      if (unit === 'month') setDeclutterMonth(anchor.getFullYear(), anchor.getMonth() + 1);
-      else if (unit === 'week') setDeclutterWeekFromDate(anchor);
+      const y = Number(declutter.year) || Number(state.selectedYear);
+      const m = declutter.month || (new Date().getMonth() + 1);
+      if (unit === 'month') setDeclutterMonth(y, m);
+      else if (unit === 'week') setDeclutterWeekIndex(y, m, declutter.weekIndex || 0);
       else {
         $('dStartInput').value = declutter.startDate;
         $('dEndInput').value = declutter.endDate;
@@ -1524,13 +1976,25 @@
     }
 
     function stepDeclutterRange(delta) {
+      const curYear = new Date().getFullYear();
       if (declutter.unit === 'month') {
-        const d = parseLocalDate(declutter.startDate);
-        setDeclutterMonth(d.getFullYear(), d.getMonth() + 1 + delta);
+        const cand = new Date(declutter.year, declutter.month - 1 + delta, 1);
+        if (cand.getFullYear() > curYear) return;
+        setDeclutterMonth(cand.getFullYear(), cand.getMonth() + 1);
       } else if (declutter.unit === 'week') {
-        const d = parseLocalDate(declutter.startDate);
-        d.setDate(d.getDate() + delta * 7);
-        setDeclutterWeekFromDate(d);
+        const weeks = weeksOfMonth(declutter.year, declutter.month);
+        const nextIdx = declutter.weekIndex + delta;
+        if (nextIdx >= 0 && nextIdx < weeks.length) {
+          setDeclutterWeekIndex(declutter.year, declutter.month, nextIdx);
+        } else if (nextIdx < 0) {
+          const prevDate = new Date(declutter.year, declutter.month - 2, 1);
+          const prevWeeks = weeksOfMonth(prevDate.getFullYear(), prevDate.getMonth() + 1);
+          setDeclutterWeekIndex(prevDate.getFullYear(), prevDate.getMonth() + 1, prevWeeks.length - 1);
+        } else {
+          const nextDate = new Date(declutter.year, declutter.month, 1);
+          if (nextDate.getFullYear() > curYear) return;
+          setDeclutterWeekIndex(nextDate.getFullYear(), nextDate.getMonth() + 1, 0);
+        }
       }
       loadDeclutterPhotos().catch(() => {});
     }
@@ -1546,16 +2010,59 @@
 
     function setDeclutterFilter(filter) {
       declutter.filter = filter;
+      declutter.manualSelect = false;
       document.querySelectorAll('.d-filter-btn').forEach(btn => {
         const active = btn.dataset.dFilter === filter;
         btn.className = 'd-filter-btn px-3 py-1.5 rounded-lg border text-sm ' + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white');
       });
-      declutter.selectedUuid = declutterQueue()[0]?.uuid || declutterFilteredPhotos()[0]?.uuid || null;
+      const isReviewedBucket = ['keep', 'later', 'trash'].includes(filter);
+      declutter.selectedUuid = declutterQueue()[0]?.uuid || (isReviewedBucket ? declutterFilteredPhotos()[0]?.uuid : null) || null;
       renderDeclutterAll();
     }
 
+    function rebuildDeclutterClusters() {
+      declutter.clusters.clear();
+      for (const p of declutter.photos.values()) {
+        if (p.cluster_id) {
+          if (!declutter.clusters.has(p.cluster_id)) declutter.clusters.set(p.cluster_id, []);
+          declutter.clusters.get(p.cluster_id).push(p.uuid);
+        }
+      }
+      for (const [cid, uuids] of declutter.clusters.entries()) {
+        const size = uuids.length;
+        let hasWinner = uuids.some(u => declutter.photos.get(u)?.is_stack_winner);
+        if (!hasWinner && size > 0) {
+          const best = uuids
+            .map(u => declutter.photos.get(u))
+            .filter(Boolean)
+            .sort((a, b) => ((b.quality_score || 0) - (a.quality_score || 0)) || ((b.sharpness || 0) - (a.sharpness || 0)))[0];
+          if (best) best.is_stack_winner = true;
+        }
+        for (const u of uuids) {
+          const m = declutter.photos.get(u);
+          if (m) m.stack_size = size;
+        }
+      }
+    }
+
+    function declutterClusterMembers(clusterId) {
+      return (declutter.clusters.get(clusterId) || [])
+        .map(u => declutter.photos.get(u))
+        .filter(Boolean)
+        .sort((a, b) => (b.quality_score || 0) - (a.quality_score || 0));
+    }
+
+    function declutterStackSize(p) {
+      if (!p || !p.cluster_id) return 1;
+      return (declutter.clusters.get(p.cluster_id) || []).length || Number(p.stack_size || 1);
+    }
+
+    function isDuplicateStack(p) {
+      return declutterStackSize(p) > 1;
+    }
+
     function isLikelyClutter(p) {
-      return Boolean(p.is_screenshot) || Boolean(p.is_blurry) || (Number(p.clutter_score || 0) >= 54);
+      return Boolean(p.is_screenshot) || Boolean(p.is_blurry) || isDuplicateStack(p) || (Number(p.clutter_score || 0) >= 54);
     }
 
     function isRandomStuff(p) {
@@ -1565,20 +2072,37 @@
 
     function declutterAllSorted() {
       return [...declutter.photos.values()].sort((a, b) => {
-        const scDiff = Number(b.clutter_score || 0) - Number(a.clutter_score || 0);
+        const scoreA = Math.max(Number(a.clutter_score || 0), isDuplicateStack(a) ? 65 : 0);
+        const scoreB = Math.max(Number(b.clutter_score || 0), isDuplicateStack(b) ? 65 : 0);
+        const scDiff = scoreB - scoreA;
         if (Math.abs(scDiff) > 0.01) return scDiff;
         return String(b.taken_at || '').localeCompare(String(a.taken_at || ''));
       });
     }
 
+    function declutterWinnersSorted() {
+      // Normally show stack winners only; also surface any unreviewed non-winner whose stack winner is already decided so nothing gets stranded.
+      return declutterAllSorted().filter(p => {
+        if (p.is_stack_winner !== false) return true;
+        if ((p.status || 'unreviewed') !== 'unreviewed') return false;
+        const members = p.cluster_id ? declutterClusterMembers(p.cluster_id) : [];
+        const winner = members.find(m => m.is_stack_winner !== false);
+        return Boolean(winner && (winner.status || 'unreviewed') !== 'unreviewed');
+      });
+    }
+
     function declutterFilteredPhotos() {
-      const all = declutterAllSorted();
-      if (declutter.filter === 'screenshots') return all.filter(p => p.is_screenshot);
-      if (declutter.filter === 'stuff') return all.filter(isRandomStuff);
-      if (declutter.filter === 'blurry') return all.filter(p => p.is_blurry);
-      if (declutter.filter === 'trash') return all.filter(p => p.status === 'trash');
-      if (declutter.filter === 'clutter') return all.filter(isLikelyClutter);
-      return all;
+      // Reviewed buckets (Kept / Save for later / Staged to delete) show every photo including extra kept/staged stack items.
+      if (declutter.filter === 'keep') return declutterAllSorted().filter(p => p.status === 'keep');
+      if (declutter.filter === 'later') return declutterAllSorted().filter(p => p.status === 'later');
+      if (declutter.filter === 'trash') return declutterAllSorted().filter(p => p.status === 'trash');
+      const winners = declutterWinnersSorted();
+      if (declutter.filter === 'duplicates') return winners.filter(isDuplicateStack);
+      if (declutter.filter === 'screenshots') return winners.filter(p => p.is_screenshot);
+      if (declutter.filter === 'stuff') return winners.filter(isRandomStuff);
+      if (declutter.filter === 'blurry') return winners.filter(p => p.is_blurry);
+      if (declutter.filter === 'clutter') return winners.filter(isLikelyClutter);
+      return winners;
     }
 
     function declutterQueue() {
@@ -1587,43 +2111,111 @@
 
     function renderDeclutterStats() {
       const all = [...declutter.photos.values()];
-      const ss = all.filter(p => p.is_screenshot).length;
-      const stuff = all.filter(isRandomStuff).length;
-      const blurry = all.filter(p => p.is_blurry).length;
+      const winners = declutterWinnersSorted();
+      const isUnrev = (p) => (p.status || 'unreviewed') === 'unreviewed';
+      const kept = all.filter(p => p.status === 'keep').length;
+      const later = all.filter(p => p.status === 'later').length;
       const trash = all.filter(p => p.status === 'trash').length;
-      $('dCountScreenshots').textContent = String(ss);
-      $('dCountStuff').textContent = String(stuff);
-      $('dCountBlurry').textContent = String(blurry);
+      const unrevAll = all.filter(isUnrev).length;
+      const reviewedAll = kept + later + trash;
+      const unrevWinners = winners.filter(isUnrev).length;
+
+      $('dCountKept').textContent = String(kept);
+      $('dCountUnreviewed').textContent = String(unrevAll);
+      $('dCountLater').textContent = String(later);
       $('dCountTrash').textContent = String(trash);
-      $('dScanCount').textContent = `${all.length} still photo(s) loaded in timeframe`;
+      $('dScanCount').textContent = `${all.length} still photo(s) loaded (${winners.length} unique stack(s))`;
 
-      const syncTf = $('dSyncTimeframeBtn');
-      syncTf.textContent = `Sync timeframe (${trash}) to "Curator - To Delete"`;
-      syncTf.disabled = trash === 0;
+      const pct = all.length ? Math.round((reviewedAll / all.length) * 100) : 0;
+      $('dProgressBar').style.width = `${pct}%`;
+      const progLabel = $('dProgressLabel');
+      if (all.length > 0 && unrevAll === 0) {
+        progLabel.textContent = `✓ All ${all.length} reviewed (100%)`;
+        progLabel.className = 'font-medium text-green-700';
+      } else {
+        progLabel.textContent = `${reviewedAll} / ${all.length} reviewed (${pct}%)`;
+        progLabel.className = 'font-medium text-gray-800';
+      }
 
-      const syncAll = $('dSyncAllBtn');
-      syncAll.textContent = `Sync all staged (${declutter.totalStagedAll})`;
-      syncAll.disabled = declutter.totalStagedAll === 0;
+      const allTotal = declutter.totalStagedAll + declutter.totalLaterAll;
+
+      const syncBtn = $('dSyncBtn');
+      syncBtn.textContent = `Sync Photos (${allTotal})`;
+      syncBtn.disabled = allTotal === 0;
+
+      // Live counts on filter tabs (unreviewed stack winners left for triage tabs, total for Kept / Later / Trash buckets)
+      const tabLabels = {
+        clutter: `Likely clutter (${winners.filter(p => isLikelyClutter(p) && isUnrev(p)).length})`,
+        duplicates: `Duplicates (${winners.filter(p => isDuplicateStack(p) && isUnrev(p)).length})`,
+        screenshots: `Screenshots (${winners.filter(p => p.is_screenshot && isUnrev(p)).length})`,
+        stuff: `Random stuff (${winners.filter(p => isRandomStuff(p) && isUnrev(p)).length})`,
+        blurry: `Blurry (${winners.filter(p => p.is_blurry && isUnrev(p)).length})`,
+        all: `All (${unrevWinners})`,
+        keep: `Kept (${kept})`,
+        later: `Save for Later (${later})`,
+        trash: `To Delete (${trash})`,
+      };
+      document.querySelectorAll('.d-filter-btn').forEach(btn => {
+        const key = btn.dataset.dFilter;
+        if (tabLabels[key]) btn.textContent = tabLabels[key];
+      });
 
       // Bulk screenshot button shown when viewing Screenshots filter with unreviewed screenshots
-      const unrevSS = all.filter(p => p.is_screenshot && (p.status || 'unreviewed') === 'unreviewed');
+      const unrevSS = all.filter(p => p.is_screenshot && isUnrev(p));
       const bulkBtn = $('dBulkTrashScreenshotsBtn');
       if (declutter.filter === 'screenshots' && unrevSS.length > 0) {
-        bulkBtn.textContent = `Stage all ${unrevSS.length} unreviewed screenshots`;
+        bulkBtn.textContent = `Add all ${unrevSS.length} screenshots to To Delete`;
         bulkBtn.classList.remove('hidden');
       } else {
         bulkBtn.classList.add('hidden');
       }
     }
 
+    function previewUrlFor(photo) {
+      return `${API}/api/photos/${encodeURIComponent(photo.uuid)}/preview`;
+    }
+
+    function setSharpReviewImage(imgEl, photo, nextPhoto) {
+      if (imgEl.dataset.uuid === photo.uuid) return;
+      imgEl.dataset.uuid = photo.uuid;
+      // Show fast cached thumbnail immediately, then upgrade seamlessly to 1200px preview
+      imgEl.src = photo.thumb_url;
+      const hi = new Image();
+      hi.onload = () => {
+        if (imgEl.dataset.uuid === photo.uuid) imgEl.src = hi.src;
+      };
+      hi.src = previewUrlFor(photo);
+      if (nextPhoto && nextPhoto.uuid !== photo.uuid) {
+        const pre = new Image();
+        pre.src = previewUrlFor(nextPhoto);
+      }
+    }
+
     function renderDeclutterCurrent() {
       const queue = declutterQueue();
       const filtered = declutterFilteredPhotos();
-      $('dQueueLabel').textContent = `${queue.length} unreviewed`;
+      const totalUnrev = declutterWinnersSorted().filter(p => (p.status || 'unreviewed') === 'unreviewed').length;
+      const isReviewedBucket = ['keep', 'later', 'trash'].includes(declutter.filter);
+      const stackWrap = $('dCurrentStackBadgeWrap');
+
+      const qLabel = $('dQueueLabel');
+      if (isReviewedBucket) {
+        qLabel.textContent = `${filtered.length} in bucket · ${totalUnrev} unreviewed in timeframe`;
+        qLabel.className = 'text-sm font-medium text-gray-800';
+      } else if (queue.length === 0 && declutter.photos.size > 0) {
+        qLabel.textContent = totalUnrev > 0
+          ? `✓ Done in filter · ${totalUnrev} left in All`
+          : '✓ All caught up in timeframe';
+        qLabel.className = 'text-sm font-medium text-green-700';
+      } else {
+        qLabel.textContent = `${queue.length} left in filter · ${totalUnrev} left in timeframe`;
+        qLabel.className = 'text-sm font-medium text-gray-800';
+      }
 
       let photo = declutter.selectedUuid ? declutter.photos.get(declutter.selectedUuid) : null;
-      if (!photo || !filtered.some(x => x.uuid === photo.uuid)) {
-        photo = queue[0] || filtered[0] || null;
+      const validInFilter = Boolean(photo && filtered.some(x => x.uuid === photo.uuid));
+      if (!validInFilter || (!declutter.manualSelect && !isReviewedBucket && (photo.status || 'unreviewed') !== 'unreviewed')) {
+        photo = queue[0] || (isReviewedBucket ? filtered[0] : null) || null;
         declutter.selectedUuid = photo ? photo.uuid : null;
       }
 
@@ -1631,11 +2223,24 @@
       const empty = $('dCurrentEmpty');
       if (!photo) {
         img.classList.add('hidden');
+        delete img.dataset.uuid;
         img.removeAttribute('src');
+        if (stackWrap) { stackWrap.classList.add('hidden'); stackWrap.innerHTML = ''; }
         empty.classList.remove('hidden');
-        empty.textContent = declutter.photos.size
-          ? 'All photos in this filter are reviewed! Try another filter or step to the next timeframe.'
-          : 'No photos loaded for this timeframe yet. Click Scan timeframe to find screenshots and random clutter.';
+        if (!declutter.photos.size) {
+          empty.innerHTML = '<div>No photos loaded for this timeframe yet. Click <strong>Scan timeframe</strong> to find screenshots and random clutter.</div>';
+        } else if (totalUnrev > 0 && declutter.filter !== 'all') {
+          empty.innerHTML = `<div class="space-y-2.5">
+            <div class="font-medium text-green-700">✓ All caught up in this filter!</div>
+            <div class="text-xs text-gray-500">${totalUnrev} unreviewed photo(s) remaining in this timeframe.</div>
+            <button type="button" data-d-switch-all="1" class="px-3.5 py-2 rounded-lg bg-gray-900 text-white hover:bg-black text-xs font-medium">Review remaining ${totalUnrev} in All</button>
+          </div>`;
+        } else {
+          empty.innerHTML = `<div class="space-y-2">
+            <div class="font-medium text-green-700">✓ All caught up for ${esc($('dRangeLabel').textContent || 'this timeframe')}!</div>
+            <div class="text-xs text-gray-500">Click <strong>Sync Photos</strong> on the left or step to the previous timeframe with <strong>◀ Prev</strong>.</div>
+          </div>`;
+        }
         $('dMetricClutter').textContent = '—';
         $('dMetricLabel').textContent = '—';
         $('dMetricQuality').textContent = '—';
@@ -1649,9 +2254,18 @@
 
       empty.classList.add('hidden');
       img.classList.remove('hidden');
-      if (img.dataset.uuid !== photo.uuid) {
-        img.dataset.uuid = photo.uuid;
-        img.src = photo.thumb_url;
+      const nextInQueue = queue.find(x => x.uuid !== photo.uuid) || null;
+      setSharpReviewImage(img, photo, nextInQueue);
+
+      const stackSize = declutterStackSize(photo);
+      if (stackWrap) {
+        if (photo.cluster_id && stackSize > 1) {
+          stackWrap.classList.remove('hidden');
+          stackWrap.innerHTML = `<button class="stack-pill text-xs px-3 py-1.5 rounded-full shadow hover:opacity-90" data-d-stack="${esc(photo.cluster_id)}">${stackSize} shots · compare stack</button>`;
+        } else {
+          stackWrap.classList.add('hidden');
+          stackWrap.innerHTML = '';
+        }
       }
 
       $('dMetricClutter').textContent = photo.clutter_score != null ? `${Math.round(photo.clutter_score)}%` : '—';
@@ -1663,10 +2277,12 @@
       $('dPlace').textContent = photo.place_name || '—';
 
       const badges = [];
-      if (photo.status === 'trash') badges.push('<span class="badge bg-red-600 text-white border-red-600">Staged to delete</span>');
-      else if (photo.status === 'keep') badges.push('<span class="badge bg-green-600 text-white border-green-600">Kept in library</span>');
+      if (photo.status === 'trash') badges.push('<span class="badge bg-red-600 text-white border-red-600">To Delete</span>');
+      else if (photo.status === 'later') badges.push('<span class="badge bg-amber-500 text-white border-amber-500">Save for Later</span>');
+      else if (photo.status === 'keep') badges.push('<span class="badge bg-green-600 text-white border-green-600">Kept</span>');
       else badges.push('<span class="badge bg-gray-100 text-gray-700">Unreviewed</span>');
       if (photo.is_shared_library) badges.push('<span class="badge bg-purple-50 text-purple-700 border-purple-200">Shared Library</span>');
+      if (stackSize > 1) badges.push(`<span class="badge bg-blue-50 text-blue-700 border-blue-200">Duplicate stack (${stackSize})</span>`);
       if (photo.is_screenshot) badges.push('<span class="badge bg-amber-50 text-amber-800 border-amber-200">Screenshot</span>');
       if (photo.is_blurry) badges.push('<span class="badge bg-red-50 text-red-700 border-red-200">Blurry</span>');
       if (photo.clutter_label && !['photo', 'screenshot', 'blurry'].includes(photo.clutter_label)) {
@@ -1684,17 +2300,19 @@
 
       for (const p of items) {
         const st = p.status || 'unreviewed';
-        const statusCls = st === 'keep' ? 'status-keep' : st === 'trash' ? 'status-reject' : '';
+        const statusCls = st === 'keep' ? 'status-keep' : st === 'later' ? 'status-maybe' : st === 'trash' ? 'status-reject' : '';
         const selectedCls = p.uuid === declutter.selectedUuid ? 'selected' : '';
         const card = document.createElement('div');
         card.className = `card bg-white border rounded-xl overflow-hidden shadow-sm thumb ${statusCls} ${selectedCls}`;
         card.dataset.dSelect = p.uuid;
         const tag = p.is_screenshot ? 'Screenshot' : (p.clutter_label || 'photo');
+        const sz = declutterStackSize(p);
         card.innerHTML = `
           <div class="relative bg-gray-100 cursor-pointer">
             <img src="${esc(p.thumb_url)}" alt="${esc(p.filename || '')}" class="w-full h-auto block" loading="lazy" />
             <div class="absolute top-2 left-2 flex flex-wrap gap-1">
               <span class="text-[11px] px-2 py-0.5 rounded-full bg-gray-900/80 text-white">${esc(tag)}${p.clutter_score != null ? ` ${Math.round(p.clutter_score)}%` : ''}</span>
+              ${sz > 1 ? `<button class="text-[11px] px-2 py-0.5 rounded-full bg-blue-600/90 text-white hover:bg-blue-700" data-d-stack="${esc(p.cluster_id)}">${sz} shots</button>` : ''}
               ${p.is_shared_library ? '<span class="text-[11px] px-2 py-0.5 rounded-full bg-purple-600/90 text-white">Shared</span>' : ''}
             </div>
           </div>
@@ -1702,7 +2320,8 @@
             <div class="text-xs font-medium truncate mb-1">${esc(p.filename || p.uuid)}</div>
             <div class="text-[11px] text-gray-500 truncate mb-2">${esc((p.taken_at || '').slice(0, 10))}${p.place_name ? ' · ' + esc(p.place_name.split(',')[0]) : ''}</div>
             <div class="flex gap-1.5">
-              <button class="flex-1 px-2 py-1 rounded-lg text-xs border ${st === 'trash' ? 'bg-red-600 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}" data-d-action="trash" data-uuid="${esc(p.uuid)}">Delete</button>
+              <button class="flex-1 px-2 py-1 rounded-lg text-xs border ${st === 'trash' ? 'bg-red-600 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}" data-d-action="trash" data-uuid="${esc(p.uuid)}">To Delete</button>
+              <button class="flex-1 px-2 py-1 rounded-lg text-xs border ${st === 'later' ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'}" data-d-action="later" data-uuid="${esc(p.uuid)}">Later</button>
               <button class="flex-1 px-2 py-1 rounded-lg text-xs border ${st === 'keep' ? 'bg-green-600 text-white border-green-600' : 'bg-green-50 text-green-700 border-green-200 hover:bg-green-100'}" data-d-action="keep" data-uuid="${esc(p.uuid)}">Keep</button>
             </div>
           </div>
@@ -1729,8 +2348,12 @@
       const data = await api(`/api/declutter/photos?${qs.toString()}`);
       declutter.photos.clear();
       for (const p of (data.photos || [])) declutter.photos.set(p.uuid, p);
+      rebuildDeclutterClusters();
       declutter.totalStagedAll = Number(data.total_staged_all || 0);
-      declutter.selectedUuid = declutterQueue()[0]?.uuid || declutterFilteredPhotos()[0]?.uuid || null;
+      declutter.totalLaterAll = Number(data.total_later_all || 0);
+      declutter.manualSelect = false;
+      const isReviewedBucket = ['keep', 'later', 'trash'].includes(declutter.filter);
+      declutter.selectedUuid = declutterQueue()[0]?.uuid || (isReviewedBucket ? declutterFilteredPhotos()[0]?.uuid : null) || null;
       renderDeclutterAll();
     }
 
@@ -1770,20 +2393,29 @@
           const msg = JSON.parse(ev.data);
           if (msg.type === 'status') {
             $('dScanStatus').textContent = msg.message || 'Scanning...';
+            if (msg.pruned) loadDeclutterPhotos().catch(() => {});
           } else if (msg.type === 'declutter_photo') {
+            if (msg.replaces_winner_uuid && declutter.photos.has(msg.replaces_winner_uuid)) {
+              const oldW = declutter.photos.get(msg.replaces_winner_uuid);
+              oldW.is_stack_winner = false;
+              declutter.photos.set(oldW.uuid, oldW);
+            }
             declutter.photos.set(msg.uuid, msg);
+            rebuildDeclutterClusters();
             if (msg.progress) {
               $('dScanStatus').textContent = `Analyzing ${msg.progress.done}/${msg.progress.total} still photos...`;
             }
-            if (!declutter.selectedUuid && isLikelyClutter(msg) && msg.status === 'unreviewed') {
+            if (!declutter.selectedUuid && msg.is_stack_winner !== false && isLikelyClutter(msg) && msg.status === 'unreviewed') {
               declutter.selectedUuid = msg.uuid;
             }
             renderDeclutterAll();
           } else if (msg.type === 'complete') {
             if (msg.total_staged_all != null) declutter.totalStagedAll = Number(msg.total_staged_all);
+            if (msg.total_later_all != null) declutter.totalLaterAll = Number(msg.total_later_all);
             $('dScanStatus').textContent = `Scan complete: ${msg.analyzed}/${msg.total} still photos analyzed (videos excluded).`;
             stopDeclutterScan();
             renderDeclutterAll();
+            loadDeclutterYearSummary().catch(() => {});
           } else if (msg.type === 'error') {
             $('dScanStatus').textContent = 'Scan error: ' + (msg.message || 'unknown');
             stopDeclutterScan();
@@ -1800,34 +2432,67 @@
       };
     }
 
-    async function setDeclutterStatus(uuid, status, { recordHistory = true, advance = true } = {}) {
+    async function setDeclutterStatus(uuid, status, { recordHistory = true, advance = true, autoRejectLosers: shouldAutoTrash = true } = {}) {
       const photo = declutter.photos.get(uuid);
       if (!photo) return;
       const prev = photo.status || 'unreviewed';
+      const prevStagedAll = declutter.totalStagedAll;
+      const prevLaterAll = declutter.totalLaterAll;
       if (recordHistory && prev !== status) declutter.history.push({ uuid, prev, next: status });
 
       photo.status = status;
       declutter.photos.set(uuid, photo);
       if (prev !== 'trash' && status === 'trash') declutter.totalStagedAll += 1;
       else if (prev === 'trash' && status !== 'trash') declutter.totalStagedAll = Math.max(0, declutter.totalStagedAll - 1);
+      if (prev !== 'later' && status === 'later') declutter.totalLaterAll += 1;
+      else if (prev === 'later' && status !== 'later') declutter.totalLaterAll = Math.max(0, declutter.totalLaterAll - 1);
 
-      if (advance && ['keep', 'trash'].includes(status)) {
-        declutter.selectedUuid = declutterQueue()[0]?.uuid || declutterFilteredPhotos()[0]?.uuid || null;
+      // Optimistically auto-stage remaining UNREVIEWED non-favorite members of this stack as 'trash' (preserves individually kept/later shots)
+      const prevLoserStatuses = new Map();
+      const decisive = ['keep', 'later', 'trash'].includes(status);
+      if (shouldAutoTrash && decisive && photo.cluster_id && photo.is_stack_winner !== false) {
+        for (const m of declutterClusterMembers(photo.cluster_id)) {
+          if (m.uuid !== photo.uuid && !m.is_favorite && (m.status || 'unreviewed') === 'unreviewed') {
+            prevLoserStatuses.set(m.uuid, m.status || 'unreviewed');
+            declutter.totalStagedAll += 1;
+            m.status = 'trash';
+            m.is_stack_winner = false;
+            declutter.photos.set(m.uuid, m);
+          }
+        }
+      }
+
+      if (advance && decisive) {
+        declutter.manualSelect = false;
+        const isReviewedBucket = ['keep', 'later', 'trash'].includes(declutter.filter);
+        declutter.selectedUuid = declutterQueue()[0]?.uuid || (isReviewedBucket ? declutterFilteredPhotos()[0]?.uuid : null) || null;
       }
       renderDeclutterAll();
 
       try {
         const res = await api('/api/declutter/triage', {
           method: 'PATCH',
-          body: JSON.stringify({ uuid, status }),
+          body: JSON.stringify({ uuid, status, auto_reject_losers: shouldAutoTrash }),
         });
-        if (res.total_staged_all != null) {
-          declutter.totalStagedAll = Number(res.total_staged_all);
-          renderDeclutterStats();
+        if (res.trashed_stack_losers?.length) {
+          for (const loserUuid of res.trashed_stack_losers) {
+            const m = declutter.photos.get(loserUuid);
+            if (m) { m.status = 'trash'; m.is_stack_winner = false; declutter.photos.set(loserUuid, m); }
+          }
         }
+        if (res.total_staged_all != null) declutter.totalStagedAll = Number(res.total_staged_all);
+        if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
+        renderDeclutterAll();
+        loadDeclutterYearSummary().catch(() => {});
       } catch (err) {
         photo.status = prev;
         declutter.photos.set(uuid, photo);
+        declutter.totalStagedAll = prevStagedAll;
+        declutter.totalLaterAll = prevLaterAll;
+        for (const [loserUuid, loserStatus] of prevLoserStatuses.entries()) {
+          const m = declutter.photos.get(loserUuid);
+          if (m) { m.status = loserStatus; declutter.photos.set(loserUuid, m); }
+        }
         declutter.selectedUuid = uuid;
         renderDeclutterAll();
         alert('Failed to update declutter status: ' + err.message);
@@ -1838,6 +2503,7 @@
       const last = declutter.history.pop();
       if (!last) return;
       await setDeclutterStatus(last.uuid, last.prev, { recordHistory: false, advance: false });
+      declutter.manualSelect = true;
       declutter.selectedUuid = last.uuid;
       renderDeclutterAll();
     }
@@ -1859,7 +2525,9 @@
           declutter.photos.set(p.uuid, p);
         }
         if (res.total_staged_all != null) declutter.totalStagedAll = Number(res.total_staged_all);
-        declutter.selectedUuid = declutterQueue()[0]?.uuid || declutterFilteredPhotos()[0]?.uuid || null;
+        if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
+        declutter.manualSelect = false;
+        declutter.selectedUuid = declutterQueue()[0]?.uuid || null;
         renderDeclutterAll();
         $('dScanStatus').textContent = `Staged ${targets.length} screenshots for "Curator - To Delete".`;
       } catch (err) {
@@ -1867,22 +2535,60 @@
       }
     }
 
-    async function syncDeclutterToPhotos(scopeMode) {
-      const btn = scopeMode === 'all' ? $('dSyncAllBtn') : $('dSyncTimeframeBtn');
+    async function pruneDeletedFromPhotos(statusElId, btnEl) {
+      if (btnEl) btnEl.disabled = true;
+      const statusEl = $(statusElId);
+      if (statusEl) statusEl.textContent = 'Checking Apple Photos for deleted photos...';
+      try {
+        const res = await api('/api/photos/prune-deleted', { method: 'POST' });
+        if (res.total_staged_all != null) declutter.totalStagedAll = Number(res.total_staged_all);
+        if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
+        if (declutter.mode === 'declutter') {
+          await Promise.all([loadDeclutterPhotos(), loadDeclutterYearSummary().catch(() => {})]);
+        } else {
+          await loadProjects();
+          renderProjectSelect();
+          renderProjectMeta();
+          await loadProjectPhotos();
+          await loadBalance();
+        }
+        if (statusEl) {
+          const bits = [];
+          if (res.removed > 0) bits.push(`removed ${res.removed} deleted`);
+          if (res.rescued_from_trash > 0) bits.push(`marked ${res.rescued_from_trash} kept (removed from To Delete)`);
+          if (res.resolved_from_later > 0) bits.push(`marked ${res.resolved_from_later} kept (removed from Save for Later)`);
+          statusEl.textContent = bits.length
+            ? `Refreshed from Apple Photos: ${bits.join(', ')}.`
+            : 'Refreshed from Apple Photos: everything is in sync.';
+        }
+      } catch (err) {
+        alert('Refresh from Photos failed: ' + err.message);
+        if (statusEl) statusEl.textContent = 'Refresh from Photos failed.';
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
+    }
+
+    async function syncDeclutterToPhotos() {
+      const btn = $('dSyncBtn');
       btn.disabled = true;
-      $('dScanStatus').textContent = 'Syncing staged photos to "Curator - To Delete" in Apple Photos...';
+      $('dScanStatus').textContent = 'Syncing To Delete & Save for Later albums in Apple Photos...';
       try {
         const res = await api('/api/declutter/sync-photos', {
           method: 'POST',
           body: JSON.stringify({
-            scope: scopeMode,
-            start_date: declutter.startDate,
-            end_date: declutter.endDate,
-            library: declutter.library,
+            target: 'both',
+            scope: 'all',
           }),
         });
-        const added = res.added_reported ?? res.requested ?? 0;
-        let msg = `Synced ${added} photo(s) to "${res.album}" in Apple Photos. Open it and press ⌘A then ⌘⌫ (Delete key) when ready.`;
+        const parts = [];
+        if (res.trash_added) parts.push(`${res.trash_added} to "${res.trash_album}"`);
+        if (res.later_added) parts.push(`${res.later_added} to "${res.later_album}"`);
+        if (res.total_staged_all != null) declutter.totalStagedAll = Number(res.total_staged_all);
+        if (res.total_later_all != null) declutter.totalLaterAll = Number(res.total_later_all);
+        let msg = parts.length
+          ? `Synced ${parts.join(' and ')} in Apple Photos.`
+          : 'All staged photos are already synced to Apple Photos.';
         if (res.skipped_movies) msg += ` (${res.skipped_movies} video(s) safely skipped)`;
         $('dScanStatus').textContent = msg;
       } catch (err) {
@@ -1898,15 +2604,16 @@
       const isDeclutter = mode === 'declutter';
       $('booksView').classList.toggle('hidden', isDeclutter);
       $('declutterView').classList.toggle('hidden', !isDeclutter);
-      $('booksHeaderActions').classList.toggle('hidden', isDeclutter);
-      $('modeBooksBtn').className = 'px-3.5 py-1.5 rounded-lg text-sm font-medium ' + (!isDeclutter ? 'bg-gray-900 text-white' : 'text-gray-700 hover:bg-gray-100');
-      $('modeDeclutterBtn').className = 'px-3.5 py-1.5 rounded-lg text-sm font-medium ' + (isDeclutter ? 'bg-gray-900 text-white' : 'text-gray-700 hover:bg-gray-100');
+      $('modeBooksBtn').className = 'px-4 py-2 rounded-lg text-sm font-semibold transition-colors ' + (!isDeclutter ? 'bg-gray-900 text-white shadow-sm' : 'text-gray-700 hover:bg-gray-100');
+      $('modeDeclutterBtn').className = 'px-4 py-2 rounded-lg text-sm font-semibold transition-colors ' + (isDeclutter ? 'bg-gray-900 text-white shadow-sm' : 'text-gray-700 hover:bg-gray-100');
       if (isDeclutter) {
         stopScan();
         if (!declutter.startDate) {
           const now = new Date();
-          setDeclutterMonth(now.getFullYear(), now.getMonth() + 1);
+          const m = (Number(state.selectedYear) === now.getFullYear()) ? (now.getMonth() + 1) : 1;
+          setDeclutterMonth(Number(state.selectedYear), m);
         }
+        loadDeclutterYearSummary().catch(() => {});
         loadDeclutterPhotos().catch(() => {});
       } else {
         stopDeclutterScan();
@@ -1915,12 +2622,27 @@
 
     // ---------- Event wiring ----------
     document.addEventListener('click', async (e) => {
+      // Declutter month/week pill clicks
+      const dMonthBtn = e.target.closest('[data-d-month]');
+      if (dMonthBtn) {
+        const m = Number(dMonthBtn.dataset.dMonth);
+        if (declutter.unit === 'week') setDeclutterWeekIndex(declutter.year, m, 0);
+        else setDeclutterMonth(declutter.year, m);
+        loadDeclutterPhotos().catch(() => {});
+        return;
+      }
+      const dWeekBtn = e.target.closest('[data-d-week-idx]');
+      if (dWeekBtn) {
+        setDeclutterWeekIndex(declutter.year, declutter.month, Number(dWeekBtn.dataset.dWeekIdx));
+        loadDeclutterPhotos().catch(() => {});
+        return;
+      }
       // Declutter clicks
       const dCurrent = e.target.closest('[data-d-current-action]');
       if (dCurrent) {
         const act = dCurrent.dataset.dCurrentAction;
         if (act === 'undo') { await undoDeclutterLast(); return; }
-        if (declutter.selectedUuid && ['keep', 'trash'].includes(act)) {
+        if (declutter.selectedUuid && ['keep', 'trash', 'later'].includes(act)) {
           await setDeclutterStatus(declutter.selectedUuid, act);
         }
         return;
@@ -1933,8 +2655,20 @@
         if (uuid && act) await setDeclutterStatus(uuid, act, { advance: false });
         return;
       }
+      const dStackBtn = e.target.closest('[data-d-stack]');
+      if (dStackBtn) {
+        e.preventDefault(); e.stopPropagation();
+        openStackModal(dStackBtn.dataset.dStack, 'declutter');
+        return;
+      }
+      const dSwitchAll = e.target.closest('[data-d-switch-all]');
+      if (dSwitchAll) {
+        setDeclutterFilter('all');
+        return;
+      }
       const dSelect = e.target.closest('[data-d-select]');
       if (dSelect) {
+        declutter.manualSelect = true;
         declutter.selectedUuid = dSelect.dataset.dSelect;
         renderDeclutterCurrent();
         renderDeclutterGrid();
@@ -1966,9 +2700,23 @@
         openStackModal(stackBtn.dataset.stack);
         return;
       }
+      const stackItemAction = e.target.closest('[data-stack-item-action]');
+      if (stackItemAction) {
+        const act = stackItemAction.dataset.stackItemAction;
+        const uuid = stackItemAction.dataset.uuid;
+        if (uuid && act) {
+          if (stackModalMode === 'declutter') {
+            await setDeclutterStatus(uuid, act, { advance: false, autoRejectLosers: false });
+          } else {
+            await setStatus(uuid, act, { advance: false, autoRejectLosers: false });
+          }
+          if (stackModalClusterId) openStackModal(stackModalClusterId, stackModalMode);
+        }
+        return;
+      }
       const winnerBtn = e.target.closest('[data-set-winner]');
       if (winnerBtn) {
-        await setWinner(winnerBtn.dataset.cluster, winnerBtn.dataset.setWinner);
+        await setWinner(winnerBtn.dataset.cluster, winnerBtn.dataset.setWinner, winnerBtn.dataset.winnerMode || 'books');
         return;
       }
       const selectEl = e.target.closest('[data-select]');
@@ -1988,6 +2736,7 @@
       if (declutter.mode === 'declutter') {
         if (e.key === 'ArrowRight') { e.preventDefault(); if (declutter.selectedUuid) await setDeclutterStatus(declutter.selectedUuid, 'keep'); }
         else if (e.key === 'ArrowLeft') { e.preventDefault(); if (declutter.selectedUuid) await setDeclutterStatus(declutter.selectedUuid, 'trash'); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); if (declutter.selectedUuid) await setDeclutterStatus(declutter.selectedUuid, 'later'); }
         else if (e.key === 'ArrowDown') { e.preventDefault(); await undoDeclutterLast(); }
         else if (e.key === 'Escape') { stopDeclutterScan(); }
         return;
@@ -2001,24 +2750,15 @@
       else if (e.key === 'Escape') { stopScan(); }
     });
 
+    $('globalYearSelect').addEventListener('change', (e) => setSelectedYear(Number(e.target.value)).catch(() => {}));
+    $('yearPrevBtn').addEventListener('click', () => setSelectedYear(Number(state.selectedYear) - 1).catch(() => {}));
+    $('yearNextBtn').addEventListener('click', () => setSelectedYear(Number(state.selectedYear) + 1).catch(() => {}));
     $('modeBooksBtn').addEventListener('click', () => setAppMode('books'));
     $('modeDeclutterBtn').addEventListener('click', () => setAppMode('declutter'));
     document.querySelectorAll('.d-unit-btn').forEach(btn => btn.addEventListener('click', () => setDeclutterUnit(btn.dataset.dUnit)));
-    document.querySelectorAll('.d-lib-btn').forEach(btn => btn.addEventListener('click', () => setDeclutterLibrary(btn.dataset.dLib)));
     document.querySelectorAll('.d-filter-btn').forEach(btn => btn.addEventListener('click', () => setDeclutterFilter(btn.dataset.dFilter)));
     $('dPrevBtn').addEventListener('click', () => stepDeclutterRange(-1));
     $('dNextBtn').addEventListener('click', () => stepDeclutterRange(1));
-    $('dMonthInput').addEventListener('change', (e) => {
-      if (!e.target.value) return;
-      const [y, m] = e.target.value.split('-').map(Number);
-      setDeclutterMonth(y, m);
-      loadDeclutterPhotos().catch(() => {});
-    });
-    $('dWeekInput').addEventListener('change', (e) => {
-      if (!e.target.value) return;
-      setDeclutterWeekFromDate(parseLocalDate(e.target.value));
-      loadDeclutterPhotos().catch(() => {});
-    });
     const onCustomDateChange = () => {
       declutter.startDate = $('dStartInput').value;
       declutter.endDate = $('dEndInput').value;
@@ -2030,13 +2770,20 @@
     $('dScanBtn').addEventListener('click', startDeclutterScan);
     $('dStopBtn').addEventListener('click', stopDeclutterScan);
     $('dBulkTrashScreenshotsBtn').addEventListener('click', bulkStageVisibleScreenshots);
-    $('dSyncTimeframeBtn').addEventListener('click', () => syncDeclutterToPhotos('timeframe'));
-    $('dSyncAllBtn').addEventListener('click', () => syncDeclutterToPhotos('all'));
+    $('dSyncBtn').addEventListener('click', syncDeclutterToPhotos);
 
-    $('refreshProjectsBtn').addEventListener('click', () => loadProjects().catch(err => alert(err.message)));
+    $('pruneDeletedBtn').addEventListener('click', (e) => {
+      const targetStatus = declutter.mode === 'declutter' ? 'dScanStatus' : 'scanStatus';
+      pruneDeletedFromPhotos(targetStatus, e.currentTarget);
+    });
     $('renameProjectBtn').addEventListener('click', renameCurrentProject);
     $('deleteProjectBtn').addEventListener('click', deleteCurrentProject);
     $('newProjectBtn').addEventListener('click', openProjectModal);
+    $('pCitySearchBtn').addEventListener('click', searchCityLocation);
+    $('pCityClearBtn').addEventListener('click', clearSelectedCity);
+    $('pCityQuery').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); searchCityLocation(); }
+    });
     $('closeProjectModal').addEventListener('click', closeProjectModal);
     $('cancelProjectModal').addEventListener('click', closeProjectModal);
     $('saveProjectBtn').addEventListener('click', saveProject);
@@ -2070,12 +2817,15 @@
     $('syncBtn').addEventListener('click', syncToPhotos);
     $('exportBtn').addEventListener('click', exportFolder);
     $('closeStackModal').addEventListener('click', closeStackModal);
+    $('stackKeepAllBtn').addEventListener('click', () => stackBulkAction('keep_all'));
+    $('stackClearRestBtn').addEventListener('click', () => stackBulkAction('clear_rest'));
     $('stackModal').addEventListener('click', (e) => { if (e.target === $('stackModal')) closeStackModal(); });
     $('projectModal').addEventListener('click', (e) => { if (e.target === $('projectModal')) closeProjectModal(); });
     document.querySelectorAll('.filter-btn').forEach(btn => btn.addEventListener('click', () => applyFilter(btn.dataset.filter)));
     document.querySelectorAll('.preset-btn').forEach(btn => btn.addEventListener('click', () => setPreset(btn.dataset.preset)));
 
     // ---------- Init ----------
+    populateGlobalYearSelect();
     loadProjects().catch(err => {
       console.error(err);
       $('scanStatus').textContent = 'Failed to load projects: ' + err.message;

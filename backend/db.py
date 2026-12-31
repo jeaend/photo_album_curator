@@ -104,6 +104,13 @@ def init_db() -> None:
                 FOREIGN KEY (photo_uuid) REFERENCES photos(uuid) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS declutter_scanned_ranges (
+                start_date      TEXT NOT NULL,
+                end_date        TEXT NOT NULL,
+                scanned_at      TEXT,
+                PRIMARY KEY (start_date, end_date)
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key             TEXT PRIMARY KEY,
                 value           TEXT
@@ -130,6 +137,18 @@ def init_db() -> None:
         for col, col_def in migrations:
             if col not in existing_cols:
                 conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {col_def}")
+        dd_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(declutter_decisions)").fetchall()
+        }
+        if "is_stack_winner" not in dd_cols:
+            conn.execute("ALTER TABLE declutter_decisions ADD COLUMN is_stack_winner INTEGER")
+        if "synced_status" not in dd_cols:
+            conn.execute("ALTER TABLE declutter_decisions ADD COLUMN synced_status TEXT")
+        pp_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(project_photos)").fetchall()
+        }
+        if "synced_status" not in pp_cols:
+            conn.execute("ALTER TABLE project_photos ADD COLUMN synced_status TEXT")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -301,6 +320,36 @@ def get_photos_by_uuids(uuids: list[str]) -> dict[str, dict[str, Any]]:
         return {r["uuid"]: row_to_dict(r) for r in rows}  # type: ignore[return-value]
 
 
+def list_cached_photo_uuids() -> list[str]:
+    with db_session() as conn:
+        rows = conn.execute("SELECT uuid FROM photos").fetchall()
+        return [r["uuid"] for r in rows]
+
+
+def delete_photos_by_uuids(uuids: list[str]) -> int:
+    """Remove deleted Apple Photos UUIDs from local DB (cascading to declutter & projects) and clear cached thumbs/previews."""
+    if not uuids:
+        return 0
+    removed = 0
+    chunk_size = 500
+    with db_session() as conn:
+        for i in range(0, len(uuids), chunk_size):
+            chunk = uuids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(f"DELETE FROM photos WHERE uuid IN ({placeholders})", chunk)
+            removed += cur.rowcount
+
+    preview_dir = APP_DIR / "previews"
+    for uid in uuids:
+        for path in (THUMB_DIR / f"{uid}.jpg", preview_dir / f"{uid}.jpg"):
+            try:
+                if path.exists():
+                    path.unlink()
+            except Exception:
+                pass
+    return removed
+
+
 def assign_project_photo(project_id: str, photo_uuid: str, *, status: str = "unreviewed", source: str | None = None, is_stack_winner: int = 0) -> None:
     with db_session() as conn:
         conn.execute(
@@ -339,13 +388,17 @@ def set_project_photo_status(project_id: str, photo_uuid: str, status: str) -> d
 
 
 def set_stack_winner(project_id: str, cluster_id: str, winner_uuid: str) -> None:
-    """Make winner_uuid the stack representative and auto-reject all other members."""
+    """Make winner_uuid the stack representative and auto-reject remaining unreviewed members."""
     with db_session() as conn:
         conn.execute(
             """
             UPDATE project_photos
             SET is_stack_winner = CASE WHEN photo_uuid = ? THEN 1 ELSE 0 END,
-                status = CASE WHEN photo_uuid = ? THEN status ELSE 'reject' END,
+                status = CASE
+                    WHEN photo_uuid = ? THEN status
+                    WHEN status = 'unreviewed' THEN 'reject'
+                    ELSE status
+                END,
                 updated_at = ?
             WHERE project_id = ? AND photo_uuid IN (
                 SELECT uuid FROM photos WHERE cluster_id = ?
@@ -356,7 +409,7 @@ def set_stack_winner(project_id: str, cluster_id: str, winner_uuid: str) -> None
 
 
 def reject_stack_losers(project_id: str, winner_uuid: str) -> list[str]:
-    """Auto-reject all other members of the winner's stack. Returns rejected UUIDs."""
+    """Auto-reject unreviewed non-winner members of the winner's stack (preserves explicitly kept/maybe photos)."""
     with db_session() as conn:
         row = conn.execute(
             """
@@ -372,7 +425,7 @@ def reject_stack_losers(project_id: str, winner_uuid: str) -> list[str]:
             """
             SELECT p.uuid FROM photos p
             JOIN project_photos pp ON pp.photo_uuid = p.uuid
-            WHERE pp.project_id = ? AND p.cluster_id = ? AND p.uuid != ?
+            WHERE pp.project_id = ? AND p.cluster_id = ? AND p.uuid != ? AND pp.status = 'unreviewed'
             """,
             (project_id, row["cluster_id"], winner_uuid),
         ).fetchall()
@@ -419,9 +472,34 @@ def list_project_photos(project_id: str, status: str | None = None) -> list[dict
         return [row_to_dict(r) for r in rows]  # type: ignore[return-value]
 
 
-def get_project_photo_uuids(project_id: str, status: str | None = None) -> list[str]:
+def get_project_photo_uuids(
+    project_id: str,
+    status: str | None = None,
+    *,
+    unsynced_only: bool = False,
+) -> list[str]:
     rows = list_project_photos(project_id, status=status)
+    if unsynced_only:
+        rows = [r for r in rows if (r.get("synced_status") or "") != (r.get("status") or "")]
     return [r["photo_uuid"] for r in rows]
+
+
+def mark_project_photos_synced(project_id: str, photo_uuids: list[str], status: str) -> int:
+    """Record that these project photos have been synced to Apple Photos for `status`."""
+    if not photo_uuids:
+        return 0
+    updated = 0
+    chunk_size = 500
+    with db_session() as conn:
+        for i in range(0, len(photo_uuids), chunk_size):
+            chunk = photo_uuids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"UPDATE project_photos SET synced_status = ? WHERE project_id = ? AND status = ? AND photo_uuid IN ({placeholders})",
+                [status, project_id, status, *chunk],
+            )
+            updated += cur.rowcount
+    return updated
 
 
 def get_trip_lookup() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
@@ -528,6 +606,97 @@ def bulk_set_declutter_status(photo_uuids: list[str], status: str) -> int:
     return len(photo_uuids)
 
 
+def record_declutter_scanned_range(start_date: str, end_date: str) -> None:
+    if not start_date or not end_date:
+        return
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO declutter_scanned_ranges (start_date, end_date, scanned_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(start_date, end_date) DO UPDATE SET scanned_at=excluded.scanned_at
+            """,
+            (start_date[:10], end_date[:10], utc_now()),
+        )
+
+
+def list_declutter_scanned_ranges(year: str) -> list[tuple[str, str]]:
+    year = str(year).strip()[:4]
+    if len(year) != 4 or not year.isdigit():
+        return []
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT start_date, end_date
+            FROM declutter_scanned_ranges
+            WHERE end_date >= ? AND start_date <= ?
+            """,
+            (f"{year}-01-01", f"{year}-12-31"),
+        ).fetchall()
+        return [(r["start_date"], r["end_date"]) for r in rows]
+
+
+def get_declutter_year_summary(year: str) -> dict[str, Any]:
+    """Return per-month ('01'..'12') and per-week ('0'..'4') declutter review counts + scanned ranges for a year."""
+    year = str(year).strip()[:4]
+    months: dict[str, dict[str, int]] = {}
+    weeks: dict[str, dict[str, dict[str, int]]] = {}
+    if len(year) != 4 or not year.isdigit():
+        return {"months": months, "weeks": weeks, "scanned_ranges": []}
+    scanned_ranges = list_declutter_scanned_ranges(year)
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT SUBSTR(p.taken_at, 6, 2) AS month,
+                   CAST((CAST(SUBSTR(p.taken_at, 9, 2) AS INTEGER) - 1) / 7 AS INTEGER) AS week_idx,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN COALESCE(dd.status, 'unreviewed') = 'keep' THEN 1 ELSE 0 END) AS kept,
+                   SUM(CASE WHEN COALESCE(dd.status, 'unreviewed') = 'later' THEN 1 ELSE 0 END) AS later,
+                   SUM(CASE WHEN COALESCE(dd.status, 'unreviewed') = 'trash' THEN 1 ELSE 0 END) AS trash,
+                   SUM(CASE WHEN COALESCE(dd.status, 'unreviewed') = 'unreviewed' THEN 1 ELSE 0 END) AS unreviewed
+            FROM photos p
+            LEFT JOIN declutter_decisions dd ON dd.photo_uuid = p.uuid
+            WHERE p.analyzed_at IS NOT NULL
+              AND p.taken_at >= ?
+              AND p.taken_at <= ?
+              AND COALESCE(p.is_favorite, 0) = 0
+            GROUP BY SUBSTR(p.taken_at, 6, 2), week_idx
+            """,
+            (f"{year}-01-01T00:00:00", f"{year}-12-31T23:59:59.999999"),
+        ).fetchall()
+        for r in rows:
+            m = r["month"]
+            w_idx = r["week_idx"]
+            if not m or w_idx is None:
+                continue
+            total = int(r["total"] or 0)
+            kept = int(r["kept"] or 0)
+            later = int(r["later"] or 0)
+            trash = int(r["trash"] or 0)
+            unrev = int(r["unreviewed"] or 0)
+            reviewed = total - unrev
+
+            weeks.setdefault(m, {})[str(w_idx)] = {
+                "total": total,
+                "kept": kept,
+                "later": later,
+                "trash": trash,
+                "unreviewed": unrev,
+                "reviewed": reviewed,
+            }
+            agg = months.setdefault(
+                m,
+                {"total": 0, "kept": 0, "later": 0, "trash": 0, "unreviewed": 0, "reviewed": 0},
+            )
+            agg["total"] += total
+            agg["kept"] += kept
+            agg["later"] += later
+            agg["trash"] += trash
+            agg["unreviewed"] += unrev
+            agg["reviewed"] += reviewed
+    return {"months": months, "weeks": weeks, "scanned_ranges": scanned_ranges}
+
+
 def list_declutter_photos(
     *,
     start_date: str | None = None,
@@ -560,8 +729,9 @@ def list_declutter_photos(
                    COALESCE(p.is_screenshot, 0) AS is_screenshot,
                    COALESCE(p.is_favorite, 0) AS is_favorite,
                    COALESCE(p.is_shared_library, 0) AS is_shared_library,
-                   p.clutter_score, p.clutter_label, p.thumb_path,
-                   COALESCE(dd.status, 'unreviewed') AS status
+                   p.clutter_score, p.clutter_label, p.cluster_id, p.thumb_path,
+                   COALESCE(dd.status, 'unreviewed') AS status,
+                   dd.is_stack_winner AS dd_is_stack_winner
             FROM photos p
             LEFT JOIN declutter_decisions dd ON dd.photo_uuid = p.uuid
             WHERE {where_sql}
@@ -569,17 +739,162 @@ def list_declutter_photos(
             """,
             params,
         ).fetchall()
-        return [row_to_dict(r) for r in rows]  # type: ignore[return-value]
+        items = [row_to_dict(r) for r in rows]  # type: ignore[misc]
+
+    # Resolve stack sizes and winners per cluster_id within the returned set
+    by_cluster: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        if not item:
+            continue
+        cid = item.get("cluster_id")
+        if cid:
+            by_cluster.setdefault(cid, []).append(item)
+        else:
+            item["stack_size"] = 1
+            item["is_stack_winner"] = True
+
+    for cid, members in by_cluster.items():
+        size = len(members)
+        explicit = [m for m in members if m.get("dd_is_stack_winner") == 1]
+        if explicit:
+            winner_uuid = explicit[0]["uuid"]
+        else:
+            winner = max(members, key=lambda m: (m.get("quality_score") or 0.0, m.get("sharpness") or 0.0))
+            winner_uuid = winner["uuid"]
+        for m in members:
+            m["stack_size"] = size
+            m["is_stack_winner"] = (m["uuid"] == winner_uuid)
+            m.pop("dd_is_stack_winner", None)
+
+    for item in items:
+        if item:
+            item.pop("dd_is_stack_winner", None)
+    return items  # type: ignore[return-value]
 
 
-def get_declutter_trash_uuids(
+def set_declutter_stack_winner(cluster_id: str, winner_uuid: str) -> list[str]:
+    """Make winner_uuid the stack representative in Declutter and auto-stage remaining unreviewed non-favorite members as 'trash'."""
+    now = utc_now()
+    trashed: list[str] = []
+    with db_session() as conn:
+        members = conn.execute(
+            """
+            SELECT p.uuid, COALESCE(p.is_favorite, 0) AS is_favorite,
+                   COALESCE(dd.status, 'unreviewed') AS status
+            FROM photos p
+            LEFT JOIN declutter_decisions dd ON dd.photo_uuid = p.uuid
+            WHERE p.cluster_id = ?
+            """,
+            (cluster_id,),
+        ).fetchall()
+        if not members:
+            return []
+        for m in members:
+            uid = m["uuid"]
+            cur_status = m["status"] or "unreviewed"
+            if uid == winner_uuid:
+                conn.execute(
+                    """
+                    INSERT INTO declutter_decisions (photo_uuid, status, is_stack_winner, updated_at)
+                    VALUES (?, ?, 1, ?)
+                    ON CONFLICT(photo_uuid) DO UPDATE SET is_stack_winner=1, updated_at=excluded.updated_at
+                    """,
+                    (uid, cur_status, now),
+                )
+            else:
+                # Never auto-trash Favorites or photos you already explicitly marked keep/later
+                if m["is_favorite"] or cur_status != "unreviewed":
+                    conn.execute(
+                        """
+                        INSERT INTO declutter_decisions (photo_uuid, status, is_stack_winner, updated_at)
+                        VALUES (?, ?, 0, ?)
+                        ON CONFLICT(photo_uuid) DO UPDATE SET is_stack_winner=0, updated_at=excluded.updated_at
+                        """,
+                        (uid, cur_status, now),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO declutter_decisions (photo_uuid, status, is_stack_winner, updated_at)
+                        VALUES (?, 'trash', 0, ?)
+                        ON CONFLICT(photo_uuid) DO UPDATE SET status='trash', is_stack_winner=0, updated_at=excluded.updated_at
+                        """,
+                        (uid, now),
+                    )
+                    trashed.append(uid)
+    return trashed
+
+
+def trash_declutter_stack_losers(winner_uuid: str) -> list[str]:
+    """When a Declutter stack winner is decided, auto-stage remaining unreviewed non-favorite members as 'trash'."""
+    now = utc_now()
+    trashed: list[str] = []
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT cluster_id FROM photos WHERE uuid = ?", (winner_uuid,)
+        ).fetchone()
+        if not row or not row["cluster_id"]:
+            return []
+        cid = row["cluster_id"]
+        members = conn.execute(
+            """
+            SELECT p.uuid, COALESCE(p.is_favorite, 0) AS is_favorite,
+                   p.quality_score, p.sharpness,
+                   COALESCE(dd.status, 'unreviewed') AS status,
+                   dd.is_stack_winner
+            FROM photos p
+            LEFT JOIN declutter_decisions dd ON dd.photo_uuid = p.uuid
+            WHERE p.cluster_id = ?
+            """,
+            (cid,),
+        ).fetchall()
+        if len(members) <= 1:
+            return []
+        # Confirm winner_uuid is actually the effective stack winner (not a loser being edited individually)
+        explicit = [m for m in members if m["is_stack_winner"] == 1]
+        if explicit:
+            eff_winner = explicit[0]["uuid"]
+        else:
+            best = max(members, key=lambda m: (m["quality_score"] or 0.0, m["sharpness"] or 0.0))
+            eff_winner = best["uuid"]
+        if eff_winner != winner_uuid:
+            return []
+
+        conn.execute(
+            "UPDATE declutter_decisions SET is_stack_winner = 1, updated_at = ? WHERE photo_uuid = ?",
+            (now, winner_uuid),
+        )
+        for m in members:
+            uid = m["uuid"]
+            if uid == winner_uuid or m["is_favorite"] or (m["status"] or "unreviewed") != "unreviewed":
+                continue
+            conn.execute(
+                """
+                INSERT INTO declutter_decisions (photo_uuid, status, is_stack_winner, updated_at)
+                VALUES (?, 'trash', 0, ?)
+                ON CONFLICT(photo_uuid) DO UPDATE SET status='trash', is_stack_winner=0, updated_at=excluded.updated_at
+                """,
+                (uid, now),
+            )
+            trashed.append(uid)
+    return trashed
+
+
+def get_declutter_uuids_by_status(
+    status: str,
     *,
     start_date: str | None = None,
     end_date: str | None = None,
     library_filter: str = "both",
+    exclude_favorites: bool = False,
+    unsynced_only: bool = False,
 ) -> list[str]:
-    clauses: list[str] = ["dd.status = 'trash'", "COALESCE(p.is_favorite, 0) = 0"]
-    params: list[Any] = []
+    clauses: list[str] = ["dd.status = ?"]
+    params: list[Any] = [status]
+    if unsynced_only:
+        clauses.append("COALESCE(dd.synced_status, '') != dd.status")
+    if exclude_favorites:
+        clauses.append("COALESCE(p.is_favorite, 0) = 0")
     if start_date:
         clauses.append("p.taken_at >= ?")
         params.append(start_date[:10] + "T00:00:00")
@@ -605,3 +920,96 @@ def get_declutter_trash_uuids(
             params,
         ).fetchall()
         return [r["photo_uuid"] for r in rows]
+
+
+def get_declutter_trash_uuids(
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    library_filter: str = "both",
+    unsynced_only: bool = False,
+) -> list[str]:
+    return get_declutter_uuids_by_status(
+        "trash",
+        start_date=start_date,
+        end_date=end_date,
+        library_filter=library_filter,
+        exclude_favorites=True,
+        unsynced_only=unsynced_only,
+    )
+
+
+def get_declutter_later_uuids(
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    library_filter: str = "both",
+    unsynced_only: bool = False,
+) -> list[str]:
+    return get_declutter_uuids_by_status(
+        "later",
+        start_date=start_date,
+        end_date=end_date,
+        library_filter=library_filter,
+        exclude_favorites=False,
+        unsynced_only=unsynced_only,
+    )
+
+
+def reconcile_removed_from_declutter_albums(
+    *,
+    trash_album_uuids: set[str],
+    later_album_uuids: set[str],
+) -> dict[str, int]:
+    """
+    Two-way sync from Apple Photos albums back into declutter_decisions:
+    If a photo was previously synced to 'Curator - To Delete' (status='trash', synced_status='trash')
+    or 'Curator - Save for Later' (status='later', synced_status='later'), still exists in the library,
+    and was removed from that album in Apple Photos, mark it as 'keep' (and clear synced_status).
+    """
+    now = utc_now()
+    rescued_trash = 0
+    resolved_later = 0
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT photo_uuid, status, synced_status
+            FROM declutter_decisions
+            WHERE (status = 'trash' AND synced_status = 'trash')
+               OR (status = 'later' AND synced_status = 'later')
+            """
+        ).fetchall()
+        for r in rows:
+            uid = r["photo_uuid"]
+            st = r["status"]
+            if st == "trash" and uid not in trash_album_uuids:
+                conn.execute(
+                    "UPDATE declutter_decisions SET status = 'keep', synced_status = NULL, updated_at = ? WHERE photo_uuid = ?",
+                    (now, uid),
+                )
+                rescued_trash += 1
+            elif st == "later" and uid not in later_album_uuids:
+                conn.execute(
+                    "UPDATE declutter_decisions SET status = 'keep', synced_status = NULL, updated_at = ? WHERE photo_uuid = ?",
+                    (now, uid),
+                )
+                resolved_later += 1
+    return {"rescued_from_trash": rescued_trash, "resolved_from_later": resolved_later}
+
+
+def mark_declutter_synced(photo_uuids: list[str], status: str) -> int:
+    """Record that these declutter decisions have been synced to Apple Photos for `status`."""
+    if not photo_uuids:
+        return 0
+    updated = 0
+    chunk_size = 500
+    with db_session() as conn:
+        for i in range(0, len(photo_uuids), chunk_size):
+            chunk = photo_uuids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"UPDATE declutter_decisions SET synced_status = ? WHERE status = ? AND photo_uuid IN ({placeholders})",
+                [status, status, *chunk],
+            )
+            updated += cur.rowcount
+    return updated

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import math
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -9,7 +10,12 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageOps
 
-from .db import THUMB_DIR, ensure_app_dirs
+from .db import APP_DIR, THUMB_DIR, ensure_app_dirs
+
+PREVIEW_DIR = APP_DIR / "previews"
+_LOCAL_PATH_CACHE: dict[str, str] = {}
+_PATH_CACHE_WARMED = False
+_PATH_CACHE_LOCK = threading.Lock()
 
 try:
     import pillow_heif  # type: ignore
@@ -76,6 +82,12 @@ def ensure_thumb_path(uuid: str) -> Path:
     return THUMB_DIR / f"{uuid}.jpg"
 
 
+def ensure_preview_path(uuid: str) -> Path:
+    ensure_app_dirs()
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    return PREVIEW_DIR / f"{uuid}.jpg"
+
+
 def get_photosdb():
     # Imported lazily so the module can be imported on non-mac dev machines for partial work.
     import osxphotos  # type: ignore
@@ -99,8 +111,14 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
     if place_obj is not None:
         # place may have names like address_str or name
         place = getattr(place_obj, "name", None) or getattr(place_obj, "address_str", None) or str(place_obj)
+    edited_path = getattr(info, "path_edited", None) if getattr(info, "hasadjustments", False) else None
+    orig_path = getattr(info, "path", None)
+    best_local = edited_path if (edited_path and Path(edited_path).exists()) else orig_path
+    uid = getattr(info, "uuid", None)
+    if uid and best_local and Path(best_local).exists():
+        _LOCAL_PATH_CACHE[uid] = best_local
     return {
-        "uuid": getattr(info, "uuid", None),
+        "uuid": uid,
         "filename": getattr(info, "original_filename", None) or getattr(info, "filename", None) or "unknown",
         "taken_at": taken_at,
         "lat": lat,
@@ -112,13 +130,13 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
         "is_screenshot": bool(getattr(info, "screenshot", False)),
         "is_favorite": bool(getattr(info, "favorite", False)),
         "is_shared_library": bool(getattr(info, "shared_library", False)),
-        "path": getattr(info, "path", None),
+        "path": best_local,
         "ismissing": bool(getattr(info, "ismissing", False)),
         "iscloudasset": bool(getattr(info, "iscloudasset", False)),
     }
 
 
-def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
+def query_photos(scope: ScopeConfig, *, active_uuids_out: set[str] | None = None) -> list[dict[str, Any]]:
     """Query Apple Photos via osxphotos and apply scope filters. Never includes videos."""
     db = get_photosdb()
     # HARD GUARDRAIL: Never touch videos (still photos only).
@@ -151,9 +169,18 @@ def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
     lib_filter = (scope.library_filter or "both").lower()
     out: list[dict[str, Any]] = []
     for p in photos:
-        # Double-check: never include videos or already-trashed items.
-        if getattr(p, "ismovie", False) or not getattr(p, "isphoto", True) or getattr(p, "intrash", False):
+        # Double-check: never include videos, hidden photos, or already-trashed items.
+        if (
+            getattr(p, "ismovie", False)
+            or not getattr(p, "isphoto", True)
+            or getattr(p, "intrash", False)
+            or getattr(p, "hidden", False)
+        ):
             continue
+        if active_uuids_out is not None:
+            p_uid = getattr(p, "uuid", None)
+            if p_uid:
+                active_uuids_out.add(p_uid)
         item = _photo_to_dict(p)
         taken = _parse_iso(item.get("taken_at"))
 
@@ -206,35 +233,119 @@ def query_photos(scope: ScopeConfig) -> list[dict[str, Any]]:
     return out
 
 
-def export_thumbnail(uuid: str, max_size: int = 400) -> str | None:
-    """Generate (or reuse) a cached JPEG thumbnail for a photo UUID. Returns path or None."""
-    dest = ensure_thumb_path(uuid)
-    if dest.exists() and dest.stat().st_size > 0:
-        return str(dest)
+def get_active_photo_uuids(
+    *,
+    album_names_to_inspect: list[str] | None = None,
+) -> set[str] | tuple[set[str], dict[str, set[str]]]:
+    """Return all active (non-trash, non-hidden, non-video) photo UUIDs in Apple Photos and refresh the local path cache.
+    If album_names_to_inspect is provided, returns (active_uuids, {album_name: set_of_uuids_in_album}).
+    """
+    global _PATH_CACHE_WARMED
+    active: set[str] = set()
+    fresh_paths: dict[str, str] = {}
+    db = get_photosdb()
+    for info in db.photos(images=True, movies=False):
+        if (
+            getattr(info, "ismovie", False)
+            or not getattr(info, "isphoto", True)
+            or getattr(info, "intrash", False)
+            or getattr(info, "hidden", False)
+        ):
+            continue
+        uid = getattr(info, "uuid", None)
+        if not uid:
+            continue
+        active.add(uid)
+        edited = getattr(info, "path_edited", None) if getattr(info, "hasadjustments", False) else None
+        src = edited if (edited and Path(edited).exists()) else getattr(info, "path", None)
+        if not src or not Path(src).exists():
+            preview = getattr(info, "path_derivatives", None)
+            if preview:
+                for cand in preview:
+                    if cand and Path(cand).exists():
+                        src = cand
+                        break
+        if src and Path(src).exists():
+            fresh_paths[uid] = src
+    with _PATH_CACHE_LOCK:
+        _LOCAL_PATH_CACHE.clear()
+        _LOCAL_PATH_CACHE.update(fresh_paths)
+        _PATH_CACHE_WARMED = True
+
+    if album_names_to_inspect is None:
+        return active
+
+    target_set = set(album_names_to_inspect)
+    album_members: dict[str, set[str]] = {name: set() for name in target_set}
+    try:
+        for album in db.album_info:
+            title = getattr(album, "title", None)
+            if title in target_set:
+                for ph in (getattr(album, "photos", None) or []):
+                    u = getattr(ph, "uuid", None)
+                    if u and u in active:
+                        album_members[title].add(u)
+    except Exception:
+        pass
+    return active, album_members
+
+
+def _warm_local_path_cache() -> None:
+    """Populate _LOCAL_PATH_CACHE once per process from PhotosDB so previews/thumbs are instant."""
+    global _PATH_CACHE_WARMED
+    with _PATH_CACHE_LOCK:
+        if _PATH_CACHE_WARMED:
+            return
+        try:
+            db = get_photosdb()
+            for info in db.photos(images=True, movies=False):
+                uid = getattr(info, "uuid", None)
+                if not uid:
+                    continue
+                edited = getattr(info, "path_edited", None) if getattr(info, "hasadjustments", False) else None
+                src = edited if (edited and Path(edited).exists()) else getattr(info, "path", None)
+                if not src or not Path(src).exists():
+                    preview = getattr(info, "path_derivatives", None)
+                    if preview:
+                        for cand in preview:
+                            if cand and Path(cand).exists():
+                                src = cand
+                                break
+                if src and Path(src).exists():
+                    _LOCAL_PATH_CACHE[uid] = src
+        except Exception:
+            pass
+        _PATH_CACHE_WARMED = True
+
+
+def _resolve_local_image_src(uuid: str) -> str | None:
+    """Resolve the best local source image path for a photo UUID (fast-path via cache)."""
+    cached_src = _LOCAL_PATH_CACHE.get(uuid)
+    if cached_src and Path(cached_src).exists():
+        return cached_src
+
+    if not _PATH_CACHE_WARMED:
+        _warm_local_path_cache()
+        cached_src = _LOCAL_PATH_CACHE.get(uuid)
+        if cached_src and Path(cached_src).exists():
+            return cached_src
 
     try:
-        import osxphotos  # type: ignore
-
-        db = osxphotos.PhotosDB()
+        db = get_photosdb()
         matches = [p for p in db.photos(uuid=[uuid])]
         if not matches:
             return None
         info = matches[0]
-
-        # Prefer local path; for cloud-only assets osxphotos may expose a preview path.
-        src = getattr(info, "path", None)
+        edited = getattr(info, "path_edited", None) if getattr(info, "hasadjustments", False) else None
+        src = edited if (edited and Path(edited).exists()) else getattr(info, "path", None)
         if not src or not Path(src).exists():
-            # Try osxphotos path_edited or preview derivation paths if available.
             preview = getattr(info, "path_derivatives", None)
             if preview:
-                # path_derivatives may be a list of paths
                 for cand in preview:
                     if cand and Path(cand).exists():
                         src = cand
                         break
         if not src or not Path(src).exists():
-            # As a last resort, attempt to export via osxphotos export (may materialize/download depending on settings).
-            # We keep this conservative: export only the thumbnail-sized derivative to temp then resize.
             tmp_dir = THUMB_DIR / "_tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -243,15 +354,37 @@ def export_thumbnail(uuid: str, max_size: int = 400) -> str | None:
                     src = exported[0]
             except Exception:
                 src = None
-        if not src or not Path(src).exists():
-            return None
+        if src and Path(src).exists():
+            _LOCAL_PATH_CACHE[uuid] = src
+            return src
+    except Exception:
+        return None
+    return None
 
+
+def _render_resized_jpeg(uuid: str, dest: Path, max_size: int, quality: int = 85) -> str | None:
+    if dest.exists() and dest.stat().st_size > 0:
+        return str(dest)
+    src = _resolve_local_image_src(uuid)
+    if not src or not Path(src).exists():
+        return None
+    try:
         with Image.open(src) as im:
             im = ImageOps.exif_transpose(im)
             im = im.convert("RGB")
             im.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            im.save(dest, format="JPEG", quality=85, optimize=True)
+            im.save(dest, format="JPEG", quality=quality, optimize=True)
         return str(dest)
     except Exception:
         return None
+
+
+def export_thumbnail(uuid: str, max_size: int = 400) -> str | None:
+    """Generate (or reuse) a cached 400px JPEG thumbnail for a photo UUID. Returns path or None."""
+    return _render_resized_jpeg(uuid, ensure_thumb_path(uuid), max_size=max_size, quality=85)
+
+
+def export_preview(uuid: str, max_size: int = 1200) -> str | None:
+    """Generate (or reuse) a cached high-res JPEG preview for the big review card. Returns path or None."""
+    return _render_resized_jpeg(uuid, ensure_preview_path(uuid), max_size=max_size, quality=88)

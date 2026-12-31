@@ -535,6 +535,26 @@ def _quote_applescript_string(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def album_exists(album_name: str, folder_name: str | None = None) -> bool:
+    """Check whether an Apple Photos album (optionally inside a year folder) already exists."""
+    album = _quote_applescript_string(album_name)
+    if folder_name:
+        folder = _quote_applescript_string(folder_name)
+        script = f"""
+    tell application "Photos"
+        if not (exists folder "{folder}") then return "false"
+        return (exists album "{album}" of folder "{folder}") as text
+    end tell
+    """
+    else:
+        script = f'tell application "Photos" to return (exists album "{album}") as text'
+    try:
+        proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=15)
+        return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+    except Exception:
+        return False
+
+
 def sync_album(
     album_name: str,
     uuids: list[str],
@@ -545,7 +565,7 @@ def sync_album(
     """Create/update a real Apple Photos album by UUID. Returns summary."""
     skipped_movies = 0
     if verify_not_movie and uuids:
-        # HARD GUARDRAIL: Never add videos to cleanup/staging albums.
+        # HARD GUARDRAIL: Never add videos (or already-trashed items) to cleanup/staging albums.
         import osxphotos  # type: ignore
 
         db = osxphotos.PhotosDB()
@@ -553,7 +573,7 @@ def sync_album(
         safe_uuids: list[str] = []
         for u in uuids:
             info = by_uuid.get(u)
-            if info is None:
+            if info is None or getattr(info, "intrash", False) or getattr(info, "hidden", False):
                 continue
             if getattr(info, "ismovie", False) or not getattr(info, "isphoto", True):
                 skipped_movies += 1
@@ -562,11 +582,11 @@ def sync_album(
         uuids = safe_uuids
 
     if not uuids:
-        # Still ensure album exists? No-op is safer.
         return {
             "album": album_name,
             "folder": folder_name,
             "requested": 0,
+            "added_reported": 0,
             "synced": 0,
             "skipped": True,
             "skipped_movies": skipped_movies,
@@ -574,75 +594,83 @@ def sync_album(
 
     album = _quote_applescript_string(album_name)
     folder = _quote_applescript_string(folder_name) if folder_name else None
-    quoted = ", ".join(f'"{_quote_applescript_string(u)}"' for u in uuids)
 
     if folder:
-        script = f"""
-    tell application \"Photos\"
-        if not (exists folder \"{folder}\") then
-            make new folder named \"{folder}\"
+        target_setup = f"""
+        if not (exists folder "{folder}") then
+            make new folder named "{folder}"
         end if
-        set targetFolder to folder \"{folder}\"
-        if not (exists album \"{album}\" of targetFolder) then
-            make new album named \"{album}\" at targetFolder
+        set targetFolder to folder "{folder}"
+        if not (exists album "{album}" of targetFolder) then
+            make new album named "{album}" at targetFolder
         end if
-        set targetAlbum to album \"{album}\" of targetFolder
-        set addedCount to 0
-        repeat with photoId in {{{quoted}}}
-            try
-                set matchedItems to (every media item whose id is photoId)
-                if (count of matchedItems) is 0 then
-                    set matchedItems to (every media item whose id begins with (photoId & \"/\" ))
-                end if
-                if (count of matchedItems) > 0 then
-                    add {{item 1 of matchedItems}} to targetAlbum
-                    set addedCount to addedCount + 1
-                end if
-            end try
-        end repeat
-        return addedCount
-    end tell
-    """
+        set targetAlbum to album "{album}" of targetFolder
+        """
     else:
-        script = f"""
-    tell application \"Photos\"
-        if not (exists album \"{album}\") then
-            make new album named \"{album}\"
+        target_setup = f"""
+        if not (exists album "{album}") then
+            make new album named "{album}"
         end if
-        set targetAlbum to album \"{album}\"
-        set addedCount to 0
+        set targetAlbum to album "{album}"
+        """
+
+    # Direct O(1) lookup via `media item id "<UUID>/L0/001"` (fast & reliable in macOS Photos;
+    # avoids slow/broken `every media item whose id begins with` full-library scans).
+    # Batch in chunks of 50 so large albums stay fast and never hit AppleEvent timeouts.
+    total_added = 0
+    added_uuids: list[str] = []
+    chunk_size = 50
+    last_out = ""
+    last_err = ""
+
+    for i in range(0, len(uuids), chunk_size):
+        chunk = uuids[i : i + chunk_size]
+        quoted = ", ".join(f'"{_quote_applescript_string(u)}"' for u in chunk)
+        script = f"""
+    tell application "Photos"
+        {target_setup}
+        set itemsToAdd to {{}}
+        set addedIds to {{}}
         repeat with photoId in {{{quoted}}}
+            set foundItem to missing value
             try
-                set matchedItems to (every media item whose id is photoId)
-                if (count of matchedItems) is 0 then
-                    set matchedItems to (every media item whose id begins with (photoId & \"/\" ))
-                end if
-                if (count of matchedItems) > 0 then
-                    add {{item 1 of matchedItems}} to targetAlbum
-                    set addedCount to addedCount + 1
-                end if
+                set foundItem to media item id (photoId & "/L0/001")
+            on error
+                try
+                    set foundItem to media item id photoId
+                end try
             end try
+            if foundItem is not missing value then
+                set end of itemsToAdd to foundItem
+                set end of addedIds to (photoId as text)
+            end if
         end repeat
-        return addedCount
+        if (count of itemsToAdd) > 0 then
+            add itemsToAdd to targetAlbum
+        end if
+        set AppleScript's text item delimiters to linefeed
+        return addedIds as text
     end tell
     """
-    proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"AppleScript sync failed: {proc.stderr.strip() or proc.stdout.strip()}")
-    # osascript returns the last expression; parse best-effort.
-    added = None
-    out = proc.stdout.strip()
-    try:
-        added = int(out)
-    except Exception:
-        added = None
+        proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"AppleScript sync failed: {proc.stderr.strip() or proc.stdout.strip()}")
+        last_out = proc.stdout.strip()
+        last_err = proc.stderr.strip()
+        if last_out:
+            chunk_added = [line.strip() for line in last_out.splitlines() if line.strip()]
+            added_uuids.extend(chunk_added)
+            total_added += len(chunk_added)
+
     return {
         "album": album_name,
         "folder": folder_name,
         "requested": len(uuids),
-        "added_reported": added,
-        "stdout": out,
-        "stderr": proc.stderr.strip(),
+        "added_reported": total_added,
+        "added_uuids": added_uuids,
+        "skipped_movies": skipped_movies,
+        "stdout": last_out,
+        "stderr": last_err,
     }
 def export_photos_to_folder(
     uuids: list[str],
