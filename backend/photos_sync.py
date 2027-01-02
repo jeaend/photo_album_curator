@@ -578,6 +578,7 @@ def sync_album(
                 info is None
                 or getattr(info, "intrash", False)
                 or getattr(info, "hidden", False)
+                or getattr(info, "shared", False)
                 or (getattr(info, "syndicated", False) and not getattr(info, "saved_to_library", False))
             ):
                 skipped_unavailable += 1

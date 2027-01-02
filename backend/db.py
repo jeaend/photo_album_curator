@@ -4,7 +4,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -149,6 +149,8 @@ def init_db() -> None:
         }
         if "synced_status" not in pp_cols:
             conn.execute("ALTER TABLE project_photos ADD COLUMN synced_status TEXT")
+        if "big_print" not in pp_cols:
+            conn.execute("ALTER TABLE project_photos ADD COLUMN big_print INTEGER DEFAULT 0")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -387,6 +389,29 @@ def set_project_photo_status(project_id: str, photo_uuid: str, status: str) -> d
         return row_to_dict(row)
 
 
+def set_project_photo_big_print(project_id: str, photo_uuid: str, big_print: bool) -> dict[str, Any] | None:
+    val = 1 if big_print else 0
+    with db_session() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM project_photos WHERE project_id=? AND photo_uuid=?", (project_id, photo_uuid)
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO project_photos (project_id, photo_uuid, status, big_print, updated_at) VALUES (?, ?, 'unreviewed', ?, ?)",
+                (project_id, photo_uuid, val, utc_now()),
+            )
+        else:
+            conn.execute(
+                "UPDATE project_photos SET big_print=?, updated_at=? WHERE project_id=? AND photo_uuid=?",
+                (val, utc_now(), project_id, photo_uuid),
+            )
+        row = conn.execute(
+            "SELECT * FROM project_photos WHERE project_id=? AND photo_uuid=?",
+            (project_id, photo_uuid),
+        ).fetchone()
+        return row_to_dict(row)
+
+
 def set_stack_winner(project_id: str, cluster_id: str, winner_uuid: str) -> None:
     """Make winner_uuid the stack representative and auto-reject remaining unreviewed members."""
     with db_session() as conn:
@@ -606,8 +631,18 @@ def bulk_set_declutter_status(photo_uuids: list[str], status: str) -> int:
     return len(photo_uuids)
 
 
+def _last_completed_local_date() -> str:
+    return (datetime.now().date() - timedelta(days=1)).isoformat()
+
+
 def record_declutter_scanned_range(start_date: str, end_date: str) -> None:
     if not start_date or not end_date:
+        return
+    s = start_date[:10]
+    # Only record completed past days so scanning an in-progress month/week never
+    # permanently marks today or future dates as "scanned".
+    e = min(end_date[:10], _last_completed_local_date())
+    if s > e:
         return
     with db_session() as conn:
         conn.execute(
@@ -616,7 +651,7 @@ def record_declutter_scanned_range(start_date: str, end_date: str) -> None:
             VALUES (?, ?, ?)
             ON CONFLICT(start_date, end_date) DO UPDATE SET scanned_at=excluded.scanned_at
             """,
-            (start_date[:10], end_date[:10], utc_now()),
+            (s, e, utc_now()),
         )
 
 
@@ -624,6 +659,7 @@ def list_declutter_scanned_ranges(year: str) -> list[tuple[str, str]]:
     year = str(year).strip()[:4]
     if len(year) != 4 or not year.isdigit():
         return []
+    cutoff = _last_completed_local_date()
     with db_session() as conn:
         rows = conn.execute(
             """
@@ -633,7 +669,13 @@ def list_declutter_scanned_ranges(year: str) -> list[tuple[str, str]]:
             """,
             (f"{year}-01-01", f"{year}-12-31"),
         ).fetchall()
-        return [(r["start_date"], r["end_date"]) for r in rows]
+        out: list[tuple[str, str]] = []
+        for r in rows:
+            s = r["start_date"]
+            e = min(r["end_date"], cutoff)
+            if s <= e:
+                out.append((s, e))
+        return out
 
 
 def get_declutter_year_summary(year: str) -> dict[str, Any]:

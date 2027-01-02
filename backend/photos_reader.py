@@ -137,13 +137,17 @@ def _photo_to_dict(info: Any) -> dict[str, Any]:
 
 
 def _is_excluded_photo(p: Any) -> bool:
-    """Exclude videos, trashed/hidden items, and unsaved 'Shared with You' (Messages) syndicated items."""
+    """Exclude videos, trashed/hidden items, iCloud Shared Album copies, and unsaved Messages items."""
     if (
         getattr(p, "ismovie", False)
         or not getattr(p, "isphoto", True)
         or getattr(p, "intrash", False)
         or getattr(p, "hidden", False)
     ):
+        return True
+    # iCloud Shared Album copies (p.shared=True, distinct from iCloud Shared Photo Library
+    # p.shared_library=True) are compressed 2048px copies outside the user's main Library.
+    if getattr(p, "shared", False):
         return True
     # Unsaved "Shared with You" (Messages) assets are not in the Apple Photos library
     # and cannot be added to albums or deleted via Apple Photos.

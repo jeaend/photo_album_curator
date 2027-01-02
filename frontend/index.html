@@ -46,8 +46,8 @@
             <button id="yearNextBtn" type="button" class="px-2 py-1.5 rounded-lg text-xs text-gray-600 hover:bg-gray-100" title="Next year">▶</button>
           </div>
           <div class="inline-flex rounded-xl border bg-white p-1 shadow-sm" role="tablist" aria-label="Workspace mode">
-            <button id="modeBooksBtn" class="px-4 py-2 rounded-lg text-sm font-semibold bg-gray-900 text-white shadow-sm transition-colors">Photo Books</button>
-            <button id="modeDeclutterBtn" class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 hover:bg-gray-100 transition-colors">Declutter</button>
+            <button id="modeBooksBtn" class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 hover:bg-gray-100 transition-colors">Photo Books</button>
+            <button id="modeDeclutterBtn" class="px-4 py-2 rounded-lg text-sm font-semibold bg-gray-900 text-white shadow-sm transition-colors">Declutter</button>
           </div>
         </div>
       </div>
@@ -57,7 +57,7 @@
       </div>
     </header>
 
-    <div id="booksView">
+    <div id="booksView" class="hidden">
     <!-- Project / scan controls -->
     <section class="grid grid-cols-1 xl:grid-cols-[340px_minmax(0,1fr)] gap-4 mb-4">
       <div class="bg-white border rounded-2xl p-4 shadow-sm">
@@ -174,13 +174,16 @@
 
             <div class="mt-5 border-t pt-4">
               <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">Decide</div>
-              <div class="flex flex-wrap gap-2 mb-3">
+              <div class="flex flex-wrap gap-2 mb-2">
                 <button class="px-4 py-2 rounded-lg bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 font-medium" data-current-action="reject">← Reject</button>
                 <button class="px-4 py-2 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 font-medium" data-current-action="maybe">↑ Maybe</button>
                 <button class="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 font-medium" data-current-action="keep">→ Keep</button>
                 <button class="px-3 py-2 rounded-lg border bg-white hover:bg-gray-50 text-sm" data-current-action="undo">↓ Undo</button>
               </div>
-              <p class="text-xs text-gray-500">Shows the next unreviewed stack winner. Stack losers stay hidden; click a stack badge to compare and swap the winner.</p>
+              <div class="mb-3">
+                <button id="toggleBigPrintBtn" type="button" class="w-full px-3 py-2 rounded-lg border bg-white hover:bg-indigo-50 text-sm font-medium text-gray-700 flex items-center justify-center gap-1.5 transition-colors" title="Tag this photo for bigger prints (8×10, 11×14, framed) — shortcut: B">☆ Tag for big print (B)</button>
+              </div>
+              <p class="text-xs text-gray-500">Shows the next unreviewed stack winner. Tagged big-print photos also export to a <code>big_prints/</code> subfolder.</p>
             </div>
           </div>
         </div>
@@ -203,6 +206,7 @@
         <button data-filter="all" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-gray-900 text-white">All</button>
         <button data-filter="unreviewed" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Unreviewed</button>
         <button data-filter="keep" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Keep</button>
+        <button data-filter="big_print" id="bigPrintFilterBtn" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">★ Big print</button>
         <button data-filter="maybe" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Maybe</button>
         <button data-filter="reject" class="filter-btn px-3 py-1.5 rounded-lg border text-sm bg-white">Reject</button>
       </div>
@@ -218,7 +222,7 @@
     </div> <!-- /#booksView -->
 
     <!-- Dedicated Declutter Mode (separate from Photo Books) -->
-    <div id="declutterView" class="hidden">
+    <div id="declutterView">
       <section class="grid grid-cols-1 xl:grid-cols-[340px_minmax(0,1fr)] gap-4 mb-4">
         <div class="bg-white border rounded-2xl p-4 shadow-sm">
           <div class="flex items-center justify-between gap-2 mb-3">
@@ -835,9 +839,35 @@
       return out;
     }
 
+    function printDpiInfo(photo) {
+      const w = Number(photo?.width || 0);
+      const h = Number(photo?.height || 0);
+      if (!w || !h) return null;
+      const longSide = Math.max(w, h);
+      const shortSide = Math.min(w, h);
+      const dpi4x6 = Math.round(Math.min(longSide / 6, shortSide / 4));
+      const dpi5x7 = Math.round(Math.min(longSide / 7, shortSide / 5));
+      const dpi8x10 = Math.round(Math.min(longSide / 10, shortSide / 8));
+      const dpi11x14 = Math.round(Math.min(longSide / 14, shortSide / 11));
+      const dpi16x20 = Math.round(Math.min(longSide / 20, shortSide / 16));
+      let maxSharpSize = null;
+      if (dpi16x20 >= 240) maxSharpSize = '16×20"';
+      else if (dpi11x14 >= 240) maxSharpSize = '11×14"';
+      else if (dpi8x10 >= 250) maxSharpSize = '8×10"';
+      else if (dpi5x7 >= 250) maxSharpSize = '5×7"';
+      else if (dpi4x6 >= 200) maxSharpSize = '4×6"';
+      const lowRes = dpi4x6 < 200;
+      const recommendedBigPrint = !photo.is_blurry && !photo.is_screenshot && (Number(photo.quality_score || 0) >= 65) && dpi8x10 >= 250;
+      const tooltip = `4×6": ${dpi4x6} DPI · 5×7": ${dpi5x7} DPI · 8×10": ${dpi8x10} DPI · 11×14": ${dpi11x14} DPI · 16×20": ${dpi16x20} DPI`;
+      return { w, h, dpi4x6, dpi5x7, dpi8x10, dpi11x14, dpi16x20, maxSharpSize, lowRes, recommendedBigPrint, tooltip };
+    }
+
     function visiblePhotos() {
       const filter = state.filter;
       if (filter === 'all') return winnerPhotos();
+      if (filter === 'big_print') {
+        return state.order.map(u => state.photos.get(u)).filter(p => p && p.big_print);
+      }
       if (filter === 'keep' || filter === 'maybe') {
         // Show all kept/maybe photos including extra shots kept from duplicate stacks
         return state.order.map(u => state.photos.get(u)).filter(p => p && photoStatus(p) === filter);
@@ -867,6 +897,7 @@
       const stackBadge = stackSize > 1 ? `<button class="stack-pill absolute top-2 left-2 text-[11px] px-2 py-1 rounded-full" data-stack="${esc(p.cluster_id)}" title="Open duplicate stack">${stackSize} shots</button>` : '';
       const winnerBadge = p.is_stack_winner ? `<span class="winner-star absolute top-2 right-2 text-[11px] px-2 py-1 rounded-full">Winner</span>` : '';
       const blurBadge = p.is_blurry ? `<span class="badge bg-red-50 text-red-700 border-red-200">blurry</span>` : '';
+      const bigPrintBadge = p.big_print ? `<span class="badge bg-indigo-50 text-indigo-700 border-indigo-200">★ Big print</span>` : '';
       const statusBadge = st !== 'unreviewed' ? `<span class="badge ${st==='keep'?'bg-green-50 text-green-700 border-green-200':st==='maybe'?'bg-amber-50 text-amber-700 border-amber-200':'bg-red-50 text-red-700 border-red-200'}">${st}</span>` : '';
 
       el.innerHTML = `
@@ -885,7 +916,7 @@
         <div class="px-1 pt-2">
           <div class="flex items-center justify-between gap-2 mb-1">
             <div class="text-xs text-gray-500 truncate">${esc((p.taken_at || '').slice(0,10) || 'Unknown date')}</div>
-            <div class="flex gap-1 items-center">${statusBadge}${blurBadge}</div>
+            <div class="flex gap-1 items-center">${bigPrintBadge}${statusBadge}${blurBadge}</div>
           </div>
           <div class="flex flex-wrap gap-1 text-[11px] text-gray-600">
             <span class="badge">Q ${fmtNum(p.quality_score,0)}</span>
@@ -909,6 +940,9 @@
       const keptPhotos = allPhotos.filter(x => photoStatus(x) === 'keep');
       const totalKept = keptPhotos.length;
       const unsyncedKept = keptPhotos.filter(x => (x.synced_status || '') !== 'keep').length;
+      const bigPrintCount = allPhotos.filter(x => x.big_print).length;
+      const bpFilterBtn = $('bigPrintFilterBtn');
+      if (bpFilterBtn) bpFilterBtn.textContent = bigPrintCount > 0 ? `★ Big print (${bigPrintCount})` : '★ Big print';
       const syncBtn = $('syncBtn');
       if (syncBtn && !state.scanning) {
         syncBtn.textContent = unsyncedKept > 0 ? `Sync Photos (${unsyncedKept})` : 'Sync Photos';
@@ -967,6 +1001,12 @@
         $('mTaken').textContent = '—';
         $('mPlace').textContent = '—';
         $('mCluster').textContent = '—';
+        const bpBtn = $('toggleBigPrintBtn');
+        if (bpBtn) {
+          bpBtn.disabled = true;
+          bpBtn.className = 'w-full px-3 py-2 rounded-lg border bg-white text-sm font-medium text-gray-400 flex items-center justify-center gap-1.5 opacity-60 cursor-not-allowed';
+          bpBtn.textContent = '☆ Tag for big print (B)';
+        }
         return;
       }
 
@@ -1006,11 +1046,54 @@
       if (photo.is_shared_library) badges.push('<span class="badge bg-purple-50 text-purple-700 border-purple-200">Shared Library</span>');
       if (photo.is_screenshot) badges.push('<span class="badge bg-amber-50 text-amber-700 border-amber-200">Screenshot</span>');
       if (photo.width && photo.height) {
-        const lowRes = Math.max(photo.width, photo.height) < 1200;
-        badges.push(`<span class="badge ${lowRes ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-700'}">${photo.width}×${photo.height}${lowRes ? ' low-res' : ''}</span>`);
+        const dpi = printDpiInfo(photo);
+        if (dpi) {
+          badges.push(`<span class="badge ${dpi.lowRes ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-700'}" title="${esc(dpi.tooltip)}">${dpi.w}×${dpi.h} · ${dpi.dpi4x6} DPI @ 4×6"${dpi.lowRes ? ' (low-res)' : ''}</span>`);
+          if (dpi.recommendedBigPrint && dpi.maxSharpSize) {
+            badges.push(`<span class="badge bg-indigo-50 text-indigo-700 border-indigo-200" title="${esc(dpi.tooltip)}">Recommended for big print (up to ${esc(dpi.maxSharpSize)})</span>`);
+          }
+        }
       }
+      if (photo.big_print) badges.push('<span class="badge bg-indigo-600 text-white border-indigo-600">★ Tagged: Big print</span>');
       if (photo.source) badges.push(`<span class="badge bg-gray-50 text-gray-700">${esc(photo.source)}</span>`);
       $('currentBadges').innerHTML = badges.join(' ');
+      const bpBtn = $('toggleBigPrintBtn');
+      if (bpBtn) {
+        bpBtn.disabled = false;
+        if (photo.big_print) {
+          bpBtn.className = 'w-full px-3 py-2 rounded-lg border border-indigo-600 bg-indigo-600 hover:bg-indigo-700 text-sm font-medium text-white flex items-center justify-center gap-1.5 transition-colors';
+          bpBtn.textContent = '★ Tagged for big print (B)';
+        } else {
+          bpBtn.className = 'w-full px-3 py-2 rounded-lg border bg-white hover:bg-indigo-50 text-sm font-medium text-gray-700 flex items-center justify-center gap-1.5 transition-colors';
+          bpBtn.textContent = '☆ Tag for big print (B)';
+        }
+      }
+    }
+
+    async function toggleBigPrint(uuid) {
+      const p = currentProject();
+      if (!p || !uuid) return;
+      const photo = state.photos.get(uuid);
+      if (!photo) return;
+      const nextVal = !photo.big_print;
+      photo.big_print = nextVal;
+      state.photos.set(uuid, photo);
+      renderCurrent();
+      renderGrid();
+      renderProgress();
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.id)}/big-print`, {
+          method: 'PATCH',
+          body: JSON.stringify({ uuid, big_print: nextVal }),
+        });
+      } catch (err) {
+        photo.big_print = !nextVal;
+        state.photos.set(uuid, photo);
+        renderCurrent();
+        renderGrid();
+        renderProgress();
+        alert('Failed to update big print tag: ' + err.message);
+      }
     }
 
     // ---------- Triage ----------
@@ -1500,6 +1583,7 @@
         const res = await api(`/api/projects/${encodeURIComponent(p.id)}/export`, { method: 'POST', body: JSON.stringify({ status: 'keep' }) });
         const parts = [`Exported ${res.copied}/${res.requested} print-ready sRGB JPEGs`];
         if (res.edited_used) parts.push(`${res.edited_used} with Photos edits`);
+        if (res.big_print_copied) parts.push(`${res.big_print_copied} also copied to big_prints/`);
         let msg = `${parts.join(' · ')} to ${res.dest_dir}`;
         if (res.missing?.length) msg += ` (${res.missing.length} missing/cloud-only)`;
         if (res.errors?.length) msg += ` (${res.errors.length} failed)`;
@@ -1756,7 +1840,7 @@
     const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
     const declutter = {
-      mode: 'books', // 'books' | 'declutter'
+      mode: 'declutter', // 'books' | 'declutter'
       unit: 'month', // 'month' | 'week' | 'custom'
       year: new Date().getFullYear(),
       month: new Date().getMonth() + 1, // 1..12
@@ -1816,8 +1900,17 @@
     }
 
     function weekCompletionState(year, month1Based, w) {
+      const todayIso = isoLocalDate(new Date());
+      if (w.startDate > todayIso) return { state: 'future', info: null };
       const mm = String(month1Based).padStart(2, '0');
       const info = (declutter.weekSummary[mm] || {})[String(w.idx)];
+      // A week that hasn't ended yet (includes today) can never be marked completely "done" (✓)
+      if (w.endDate >= todayIso) {
+        if (info && info.total > 0) {
+          return { state: info.reviewed > 0 ? 'partial' : 'cached', info };
+        }
+        return { state: 'unscanned', info };
+      }
       const scanned = Boolean((info && info.total > 0) || isRangeCoveredByScan(w.startDate, w.endDate));
       if (!scanned) return { state: 'unscanned', info };
       if (!info || info.total === 0) return { state: 'done', info: { total: 0, reviewed: 0, unreviewed: 0 } };
@@ -1828,38 +1921,47 @@
 
     function renderDeclutterTimeframeGrid() {
       const y = Number(declutter.year) || Number(state.selectedYear);
+      const todayIso = isoLocalDate(new Date());
       if ($('dYearHeading')) $('dYearHeading').textContent = String(y);
       const grid = $('dMonthGrid');
       if (grid) {
         grid.innerHTML = '';
         for (let m = 1; m <= 12; m++) {
           const mm = String(m).padStart(2, '0');
+          const monthStart = `${y}-${mm}-01`;
+          const monthEnd = isoLocalDate(new Date(y, m, 0));
+          const isFutureMonth = monthStart > todayIso;
+          const isInProgressMonth = !isFutureMonth && monthEnd >= todayIso;
           const info = declutter.yearSummary[mm];
           const weeks = weeksOfMonth(y, m);
           const weekStates = weeks.map(w => weekCompletionState(y, m, w).state);
-          const allWeeksDone = weekStates.length > 0 && weekStates.every(s => s === 'done');
-          const anyWeekDoneOrPartial = weekStates.some(s => s === 'done' || s === 'partial');
-          const anyWeekScanned = weekStates.some(s => s !== 'unscanned');
+          const allWeeksDone = !isFutureMonth && !isInProgressMonth && weekStates.length > 0 && weekStates.every(s => s === 'done');
+          const anyWeekDoneOrPartial = !isFutureMonth && weekStates.some(s => s === 'done' || s === 'partial');
+          const anyWeekScanned = !isFutureMonth && weekStates.some(s => s !== 'unscanned' && s !== 'future');
           const active = m === declutter.month;
           let dot = '';
           let tip = `${MONTH_LONG[m - 1]} ${y}`;
-          if (allWeeksDone) {
+          if (isFutureMonth) {
+            tip += ' · Upcoming';
+          } else if (allWeeksDone) {
             dot = `<span class="text-[10px] ${active ? 'text-green-300' : 'text-green-600'}">✓</span>`;
             tip += info?.total ? ` · All ${info.total} reviewed` : ' · Scanned (0 photos)';
           } else if (anyWeekDoneOrPartial) {
             dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-amber-300' : 'bg-amber-500'}"></span>`;
             const doneCount = weekStates.filter(s => s === 'done').length;
-            tip += ` · ${doneCount}/${weeks.length} weeks done`;
+            tip += isInProgressMonth ? ' · In progress' : ` · ${doneCount}/${weeks.length} weeks done`;
           } else if (anyWeekScanned) {
             dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-gray-400' : 'bg-gray-300'}"></span>`;
             tip += info?.total ? ` · ${info.total} cached` : ' · Scanned';
+          } else if (isInProgressMonth) {
+            tip += ' · In progress';
           }
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.dataset.dMonth = String(m);
           btn.title = tip;
           btn.className = 'px-1 py-1 rounded-md border text-[11px] font-medium flex items-center justify-center gap-0.5 transition-colors '
-            + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 hover:bg-gray-50');
+            + (active ? 'bg-gray-900 text-white border-gray-900' : isFutureMonth ? 'bg-white text-gray-400 hover:bg-gray-50' : 'bg-white text-gray-700 hover:bg-gray-50');
           btn.innerHTML = `<span>${MONTH_SHORT[m - 1]}</span>${dot}`;
           grid.appendChild(btn);
         }
@@ -1874,24 +1976,30 @@
           for (const w of weeks) {
             const active = w.idx === declutter.weekIndex;
             const { state: st, info } = weekCompletionState(y, declutter.month, w);
+            const isFutureWeek = st === 'future';
+            const isCurrentWeek = !isFutureWeek && w.endDate >= todayIso;
             let dot = '';
             let tip = w.rangeLabel;
-            if (st === 'done') {
+            if (isFutureWeek) {
+              tip += ' · Upcoming';
+            } else if (st === 'done') {
               dot = `<span class="text-[10px] ${active ? 'text-green-300' : 'text-green-600'}">✓</span>`;
               tip += info?.total ? ` · All ${info.total} reviewed` : ' · Scanned (0 photos)';
             } else if (st === 'partial') {
               dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-amber-300' : 'bg-amber-500'}"></span>`;
-              tip += ` · ${info.reviewed}/${info.total} reviewed`;
+              tip += isCurrentWeek ? ` · ${info.reviewed}/${info.total} reviewed (in progress)` : ` · ${info.reviewed}/${info.total} reviewed`;
             } else if (st === 'cached') {
               dot = `<span class="inline-block w-1.5 h-1.5 rounded-full ${active ? 'bg-gray-400' : 'bg-gray-300'}"></span>`;
               tip += ` · ${info.total} cached`;
+            } else if (isCurrentWeek) {
+              tip += ' · In progress';
             }
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.dataset.dWeekIdx = String(w.idx);
             btn.title = tip;
             btn.className = 'px-1 py-1 rounded-md border text-[11px] font-medium flex items-center justify-center gap-0.5 transition-colors '
-              + (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 hover:bg-gray-50');
+              + (active ? 'bg-gray-900 text-white border-gray-900' : isFutureWeek ? 'bg-white text-gray-400 hover:bg-gray-50' : 'bg-white text-gray-700 hover:bg-gray-50');
             btn.innerHTML = `<span>${w.label}</span>${dot}`;
             wrap.appendChild(btn);
           }
@@ -2287,6 +2395,13 @@
       if (photo.is_blurry) badges.push('<span class="badge bg-red-50 text-red-700 border-red-200">Blurry</span>');
       if (photo.clutter_label && !['photo', 'screenshot', 'blurry'].includes(photo.clutter_label)) {
         badges.push(`<span class="badge bg-orange-50 text-orange-800 border-orange-200">${esc(photo.clutter_label)}</span>`);
+      }
+      const dDpi = printDpiInfo(photo);
+      if (dDpi) {
+        badges.push(`<span class="badge ${dDpi.lowRes ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-700'}" title="${esc(dDpi.tooltip)}">${dDpi.w}×${dDpi.h} · ${dDpi.dpi4x6} DPI @ 4×6"${dDpi.lowRes ? ' (low-res)' : ''}</span>`);
+        if (dDpi.recommendedBigPrint && dDpi.maxSharpSize) {
+          badges.push(`<span class="badge bg-indigo-50 text-indigo-700 border-indigo-200" title="${esc(dDpi.tooltip)}">Good for big print (up to ${esc(dDpi.maxSharpSize)})</span>`);
+        }
       }
       $('dCurrentBadges').innerHTML = badges.join(' ');
     }
@@ -2752,6 +2867,7 @@
       else if (e.key === 'ArrowLeft') { e.preventDefault(); if (state.selectedUuid) await setStatus(state.selectedUuid, 'reject'); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); if (state.selectedUuid) await setStatus(state.selectedUuid, 'maybe'); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); await undoLast(); }
+      else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); if (state.selectedUuid) await toggleBigPrint(state.selectedUuid); }
       else if (e.key === 'Escape') { stopScan(); }
     });
 
@@ -2821,6 +2937,8 @@
     $('stopScanBtn').addEventListener('click', stopScan);
     $('syncBtn').addEventListener('click', syncToPhotos);
     $('exportBtn').addEventListener('click', exportFolder);
+    const toggleBpBtn = $('toggleBigPrintBtn');
+    if (toggleBpBtn) toggleBpBtn.addEventListener('click', () => { if (state.selectedUuid) toggleBigPrint(state.selectedUuid); });
     $('closeStackModal').addEventListener('click', closeStackModal);
     $('stackKeepAllBtn').addEventListener('click', () => stackBulkAction('keep_all'));
     $('stackClearRestBtn').addEventListener('click', () => stackBulkAction('clear_rest'));
@@ -2831,6 +2949,7 @@
 
     // ---------- Init ----------
     populateGlobalYearSelect();
+    setAppMode('declutter');
     loadProjects().catch(err => {
       console.error(err);
       $('scanStatus').textContent = 'Failed to load projects: ' + err.message;

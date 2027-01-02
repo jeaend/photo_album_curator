@@ -47,6 +47,7 @@ from .db import (
     set_declutter_status,
     set_setting,
     reject_stack_losers,
+    set_project_photo_big_print,
     set_project_photo_status,
     set_stack_winner,
     trash_declutter_stack_losers,
@@ -244,6 +245,7 @@ def _photo_payload(photo: dict[str, Any], project_id: str, *, progress_done: int
         "is_stack_winner": bool(photo.get("is_stack_winner")),
         "replaces_winner_uuid": replaces_winner_uuid,
         "status": photo.get("status", "unreviewed"),
+        "big_print": bool(photo.get("big_print")),
         "source": photo.get("source"),
         "progress": {"done": progress_done, "total": progress_total},
     }
@@ -536,6 +538,7 @@ def api_get_project_photos(project_id: str, status: str | None = None) -> list[d
             "is_stack_winner": bool(r.get("is_stack_winner")),
             "status": r.get("status"),
             "synced_status": r.get("synced_status"),
+            "big_print": bool(r.get("big_print")),
             "source": r.get("source"),
         })
     return out
@@ -571,6 +574,25 @@ def api_triage(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "row": row,
         "rejected_stack_losers": rejected_losers,
+    }
+
+
+@app.patch("/api/projects/{project_id}/big-print")
+def api_set_big_print(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    photo_uuid = payload.get("uuid") or payload.get("photo_uuid")
+    if not photo_uuid or "big_print" not in payload:
+        raise HTTPException(status_code=400, detail="uuid and big_print are required")
+    big_print = bool(payload.get("big_print"))
+    row = set_project_photo_big_print(project_id, photo_uuid, big_print)
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "photo_uuid": photo_uuid,
+        "big_print": big_print,
+        "row": row,
     }
 
 
@@ -693,6 +715,21 @@ def api_export(project_id: str, payload: dict[str, Any] | None = None) -> dict[s
         trip_by_photo_uuid=trip_by_photo_uuid,
         trip_projects=trip_projects,
     )
+    big_print_uuids = [r["photo_uuid"] for r in rows if r.get("big_print")]
+    if big_print_uuids:
+        big_dir = str(Path(dest_dir) / "big_prints")
+        big_res = export_photos_to_folder(
+            big_print_uuids,
+            big_dir,
+            project=project,
+            photo_records=photo_records,
+            trip_by_photo_uuid=trip_by_photo_uuid,
+            trip_projects=trip_projects,
+        )
+        result["big_print_copied"] = int(big_res.get("copied") or 0)
+        result["big_print_dir"] = big_dir
+    else:
+        result["big_print_copied"] = 0
     result["project_id"] = project_id
     result["status_filter"] = status_filter
     result["album_name"] = _project_album_name(project)
@@ -776,7 +813,7 @@ def api_scan_stream(
                 existing_rows = conn.execute("SELECT * FROM photos").fetchall()
                 existing = {r["uuid"]: dict(r) for r in existing_rows}
                 pp_rows = conn.execute(
-                    "SELECT photo_uuid, status, is_stack_winner, source FROM project_photos WHERE project_id = ?",
+                    "SELECT photo_uuid, status, is_stack_winner, source, COALESCE(big_print, 0) AS big_print FROM project_photos WHERE project_id = ?",
                     (project_id,),
                 ).fetchall()
                 existing_project_photos = {r["photo_uuid"]: dict(r) for r in pp_rows}
@@ -895,6 +932,9 @@ def api_scan_stream(
                 photo_record: dict[str, Any] = {
                     **item,
                     **analysis,
+                    # Always keep real Apple Photos full-res dimensions rather than 400px thumbnail size
+                    "width": item.get("width") or analysis.get("width"),
+                    "height": item.get("height") or analysis.get("height"),
                     "thumb_path": thumb_path,
                     "analyzed_at": utc_now(),
                 }
@@ -927,6 +967,7 @@ def api_scan_stream(
                     is_stack_winner=int(photo_record.get("is_stack_winner") or 0),
                 )
                 photo_record["status"] = existing_status
+                photo_record["big_print"] = bool((existing_pp or {}).get("big_print"))
 
                 if photo_record.get("is_stack_winner"):
                     kept_unique_stacks.add(photo_record.get("cluster_id"))
@@ -1420,6 +1461,9 @@ def api_declutter_scan_stream(
                     **item,
                     **analysis,
                     **clutter,
+                    # Always keep real Apple Photos full-res dimensions rather than 400px thumbnail size
+                    "width": item.get("width") or analysis.get("width"),
+                    "height": item.get("height") or analysis.get("height"),
                     "thumb_path": thumb_path,
                     "analyzed_at": (cached or {}).get("analyzed_at") or utc_now(),
                 }
